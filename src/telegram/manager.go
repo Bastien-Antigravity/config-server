@@ -176,6 +176,9 @@ func SetupTelegram(appConfig *toolbox_config.AppConfig, controller core.ConfigCo
 	}
 
 	teleClient := toolbox_teleclient.NewTeleClient("Config Server", host, port, logger)
+	if cfgErr := teleClient.ConfigureFromAppConfig(appConfig, "config_server"); cfgErr != nil {
+		logger.Warning("TeleClient policy configuration warning: %v", cfgErr)
+	}
 	mgr := NewMenuManager(teleClient, controller, logger)
 
 	// Initial menu build

@@ -55,6 +55,27 @@ const BaseElementClass = (typeof window !== 'undefined' && window.BastienMFEElem
             if (this.pollTimers) this.pollTimers.forEach(t => clearInterval(t));
             this.pollTimers = [];
         }
+        showToast(message, variant = 'info') {
+            console.log(`[ConfigServerMFE:${variant}] ${message}`);
+        }
+        async apiFetchRaw(endpoint, options = {}) {
+            const clean = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+            const method = String(options.method || 'GET').toUpperCase();
+            const headers = { 'Accept': 'application/json', ...(options.headers || {}) };
+            if (['POST', 'PUT', 'DELETE', 'PATCH'].includes(method) && !headers['X-CSRF-Token'] && typeof window !== 'undefined' && window.CSRF_TOKEN) {
+                headers['X-CSRF-Token'] = window.CSRF_TOKEN;
+            }
+            if (typeof options.body === 'string' && !headers['Content-Type']) {
+                headers['Content-Type'] = 'application/json';
+            }
+            const opts = { ...options, method, headers };
+            let res = await fetch(`${this.baseUrl}${clean}`, opts).catch(() => null);
+            if ((!res || !res.ok) && typeof window !== 'undefined' && window.location && this.baseUrl !== window.location.origin) {
+                res = await fetch(`${window.location.origin}${clean}`, opts).catch(() => null);
+            }
+            const data = res ? await res.json().catch(() => null) : null;
+            return { ok: Boolean(res && res.ok), status: res ? res.status : 0, data, response: res };
+        }
     };
 
 class ConfigServerMFE extends BaseElementClass {
@@ -530,96 +551,72 @@ class ConfigServerMFE extends BaseElementClass {
 
     async submitConfig(section, key, value) {
         try {
-            let url = `${this.baseUrl}/api/v1/config/set`;
-            let res = await fetch(url, {
+            const res = await this.apiFetchRaw('/api/v1/config/set', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ section, key, value })
-            }).catch(() => null);
+            });
 
-            if ((!res || !res.ok) && typeof window !== 'undefined' && this.baseUrl !== window.location.origin) {
-                res = await fetch(`${window.location.origin}/api/v1/config/set`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ section, key, value })
-                }).catch(() => null);
-            }
-
-            if (res && res.ok) {
+            if (res.ok) {
+                this.showToast(`Updated [${section}] ${key} live.`, 'success');
                 await this.loadAll();
             } else {
-                const text = res ? await res.text() : 'Network error';
-                alert(`Error saving configuration: ${text}`);
+                const text = (res.data && (res.data.error || res.data.message)) || `HTTP ${res.status || 'network error'}`;
+                this.showToast(`Error saving configuration: ${text}`, 'error');
             }
         } catch (err) {
-            alert(`Failed to save configuration: ${err.message}`);
+            this.showToast(`Failed to save configuration: ${err.message}`, 'error');
         }
     }
 
     async deleteConfig(section, key) {
         if (!section || !key) return;
-        if (!confirm(`Delete configuration key [${section}] ${key}?`)) return;
+        if (typeof confirm === 'function' && !confirm(`Delete configuration key [${section}] ${key}?`)) return;
         try {
-            let url = `${this.baseUrl}/api/v1/config/delete`;
-            let res = await fetch(url, {
+            const res = await this.apiFetchRaw('/api/v1/config/delete', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ section, key })
-            }).catch(() => null);
+            });
 
-            if ((!res || !res.ok) && typeof window !== 'undefined' && this.baseUrl !== window.location.origin) {
-                res = await fetch(`${window.location.origin}/api/v1/config/delete`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ section, key })
-                }).catch(() => null);
-            }
-
-            if (res && res.ok) {
+            if (res.ok) {
+                this.showToast(`Deleted [${section}] ${key}.`, 'success');
                 await this.loadAll();
             } else {
-                const text = res ? await res.text() : 'Network error';
-                alert(`Error deleting configuration: ${text}`);
+                const text = (res.data && (res.data.error || res.data.message)) || `HTTP ${res.status || 'network error'}`;
+                this.showToast(`Error deleting configuration: ${text}`, 'error');
             }
         } catch (err) {
-            alert(`Failed to delete configuration: ${err.message}`);
+            this.showToast(`Failed to delete configuration: ${err.message}`, 'error');
         }
     }
 
     async reloadBaseline() {
-        if (!confirm("Are you sure you want to reload all baseline configurations from YAML files? This will reset all unsaved memory overrides!")) {
+        if (typeof confirm === 'function' && !confirm("Are you sure you want to reload all baseline configurations from YAML files? This will reset all unsaved memory overrides!")) {
             return;
         }
         try {
-            let res = await fetch(`${this.baseUrl}/api/v1/config/reload`, { method: 'POST' }).catch(() => null);
-            if ((!res || !res.ok) && typeof window !== 'undefined' && this.baseUrl !== window.location.origin) {
-                res = await fetch(`${window.location.origin}/api/v1/config/reload`, { method: 'POST' }).catch(() => null);
-            }
-            if (res && res.ok) {
-                alert("Configurations reloaded from baseline successfully.");
+            const res = await this.apiFetchRaw('/api/v1/config/reload', { method: 'POST' });
+            if (res.ok) {
+                this.showToast("Configurations reloaded from baseline successfully.", 'success');
                 await this.loadAll();
             } else {
-                alert("Reload failed.");
+                this.showToast("Reload failed.", 'error');
             }
         } catch (err) {
-            alert(`Reload baseline failed: ${err.message}`);
+            this.showToast(`Reload baseline failed: ${err.message}`, 'error');
         }
     }
 
     async persistState() {
         try {
-            let res = await fetch(`${this.baseUrl}/api/v1/config/persist`, { method: 'POST' }).catch(() => null);
-            if ((!res || !res.ok) && typeof window !== 'undefined' && this.baseUrl !== window.location.origin) {
-                res = await fetch(`${window.location.origin}/api/v1/config/persist`, { method: 'POST' }).catch(() => null);
-            }
-            if (res && res.ok) {
-                alert("Configuration changes persisted to disk storage successfully.");
+            const res = await this.apiFetchRaw('/api/v1/config/persist', { method: 'POST' });
+            if (res.ok) {
+                this.showToast("Configuration changes persisted to disk storage successfully.", 'success');
                 await this.loadAll();
             } else {
-                alert("Persist failed.");
+                this.showToast("Persist failed.", 'error');
             }
         } catch (err) {
-            alert(`Persist configuration failed: ${err.message}`);
+            this.showToast(`Persist configuration failed: ${err.message}`, 'error');
         }
     }
 }
