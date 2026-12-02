@@ -140,13 +140,9 @@ func (s *Server) Start() error {
 		return fmt.Errorf("failed to resolve bind address for config_server: %w", err)
 	}
 
-	// Create a server socket using safe-socket factory
-	// We use "tcp-hello" profile which automatically handles the Handshake
-	// We configure a 10-minute idle timeout for all accepted connections.
-	config := factory.SocketConfig{
-		Deadline: 10 * time.Minute,
-	}
-	serverSock, err := factory.CreateWithConfig("tcp-hello", addr, config, "server", true)
+	// Create a server socket using safe-socket hybrid profile defaults:
+	// "tcp-hello" negotiates peer identity and applies 10m local / 3m Docker idle deadlines.
+	serverSock, err := factory.CreateHybrid("tcp-hello", addr, "", "server", true)
 	if err != nil {
 		return err
 	}

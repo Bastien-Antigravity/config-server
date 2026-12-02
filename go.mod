@@ -3,7 +3,7 @@ module github.com/Bastien-Antigravity/config-server
 go 1.25.4
 
 require (
-	github.com/Bastien-Antigravity/distributed-config v0.0.2-0.20261124065914-695bfba252e6
+	github.com/Bastien-Antigravity/distributed-config v0.0.2-0.20261202194518-1d2cde44aee1
 	github.com/Bastien-Antigravity/microservice-toolbox v0.0.2-0.20261124065922-5ac029d74c96
 	github.com/Bastien-Antigravity/safe-socket v0.0.2-0.20261123230542-2a4f4de20a0f
 	github.com/Bastien-Antigravity/universal-logger v0.0.2-0.20261124065917-5ef716c67f07
