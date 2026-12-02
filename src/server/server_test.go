@@ -17,6 +17,8 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -75,7 +77,9 @@ func createTestServer(t *testing.T) *Server {
 	logger := &mockLogger{}
 	pm := store.NewPersistenceManager(filepath.Join(t.TempDir(), "test_store.json"), logger)
 
-	return NewServer(appCfg, logger, s, pm)
+	srv := NewServer(appCfg, logger, s, pm)
+	t.Cleanup(srv.Stop)
+	return srv
 }
 
 // -----------------------------------------------------------------------------
@@ -604,25 +608,82 @@ func TestServer_ConcurrentMutationsPreserveStrictBroadcastVersionOrder(t *testin
 		}(i)
 	}
 	wg.Wait()
+	srv.Stop()
 
-	close(mb.send)
-	var lastVer int32
+	var lastVer uint64
 	var syncFrames int
-	for raw := range mb.send {
-		var msg schemas.ConfigMsg
-		if err := proto.Unmarshal(raw, &msg); err != nil {
-			t.Fatalf("failed to unmarshal frame: %v", err)
+drainOrdered:
+	for {
+		select {
+		case raw := <-mb.send:
+			var msg schemas.ConfigMsg
+			if err := proto.Unmarshal(raw, &msg); err != nil {
+				t.Fatalf("failed to unmarshal frame: %v", err)
+			}
+			if msg.Command != schemas.ConfigMsg_BROADCAST_SYNC {
+				continue
+			}
+			syncFrames++
+			if msg.Version <= lastVer {
+				t.Fatalf("out-of-order broadcast frame detected: version %d arrived after %d", msg.Version, lastVer)
+			}
+			lastVer = msg.Version
+		default:
+			break drainOrdered
 		}
-		if msg.Command != schemas.ConfigMsg_BROADCAST_SYNC {
-			continue
-		}
-		syncFrames++
-		if msg.Version <= lastVer {
-			t.Fatalf("out-of-order broadcast frame detected: version %d arrived after %d", msg.Version, lastVer)
-		}
-		lastVer = msg.Version
 	}
 	if syncFrames != totalMutations {
 		t.Fatalf("expected %d ordered BROADCAST_SYNC frames, got %d", totalMutations, syncFrames)
+	}
+}
+
+// -----------------------------------------------------------------------------
+
+func TestServer_RegistryBroadcastDebouncesBurstJoins(t *testing.T) {
+	srv := createTestServer(t)
+	srv.registryDebounce = 25 * time.Millisecond
+
+	const numClients = 10
+	mailboxes := make([]*clientMailbox, 0, numClients)
+	for i := 0; i < numClients; i++ {
+		name := fmt.Sprintf("svc-%02d", i)
+		mb := newClientMailbox(name, fmt.Sprintf("127.0.0.1:%d", 9100+i), nil, 32)
+		mailboxes = append(mailboxes, mb)
+		srv.addListener(name, mb)
+	}
+
+	// Wait for debounce window + worker execution to flush
+	time.Sleep(100 * time.Millisecond)
+
+	for idx, mb := range mailboxes {
+		var regFrames int
+		var lastServices []string
+	drainLoop:
+		for {
+			select {
+			case raw := <-mb.send:
+				var msg schemas.ConfigMsg
+				if err := proto.Unmarshal(raw, &msg); err != nil {
+					t.Fatalf("client %d failed to unmarshal: %v", idx, err)
+				}
+				if msg.Command != schemas.ConfigMsg_BROADCAST_REGISTRY {
+					continue
+				}
+				regFrames++
+				var decoded map[string][]string
+				if err := json.Unmarshal(msg.Payload, &decoded); err != nil {
+					t.Fatalf("client %d failed to unmarshal registry JSON: %v", idx, err)
+				}
+				lastServices = decoded["active_services"]
+			default:
+				break drainLoop
+			}
+		}
+		if regFrames == 0 || regFrames > 2 {
+			t.Fatalf("client %d expected 1-2 coalesced registry frames (not %d bursts), got %d", idx, numClients, regFrames)
+		}
+		if len(lastServices) != numClients {
+			t.Fatalf("client %d expected %d active_services in final registry frame, got %v", idx, numClients, lastServices)
+		}
 	}
 }

@@ -325,7 +325,7 @@ func TestProcessRequest_PutSync_OCC(t *testing.T) {
 	reqWrong := &config.ConfigMsg{
 		Command: config.ConfigMsg_PUT_SYNC,
 		Payload: []byte(`{"app":{"env":"prod"}}`),
-		Version: int32(initialVersion + 99),
+		Version: initialVersion + 99,
 	}
 	dataWrong, _ := proto.Marshal(reqWrong)
 
@@ -347,7 +347,7 @@ func TestProcessRequest_PutSync_OCC(t *testing.T) {
 	reqCorrect := &config.ConfigMsg{
 		Command: config.ConfigMsg_PUT_SYNC,
 		Payload: []byte(`{"app":{"env":"prod"}}`),
-		Version: int32(initialVersion),
+		Version: initialVersion,
 	}
 	dataCorrect, _ := proto.Marshal(reqCorrect)
 

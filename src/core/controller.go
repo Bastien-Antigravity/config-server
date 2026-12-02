@@ -30,6 +30,7 @@ type StatusInfo struct {
 	Version       string   `json:"version"`
 	StoreVersion  uint64   `json:"store_version"`
 	Timestamp     int64    `json:"timestamp"`
+	TimestampUTC  string   `json:"timestamp_utc"`
 	ActiveClients int      `json:"active_clients"`
 	ClientNames   []string `json:"client_names"`
 }

@@ -227,12 +227,33 @@ func (s *Server) GetStatus(ctx context.Context) (core.StatusInfo, error) {
 			ver = resolved
 		}
 	}
+
+	healthy := s.Store != nil
+	status := "Operational"
+	if !healthy {
+		status = "Degraded"
+	} else if s.shutdown != nil {
+		select {
+		case <-s.shutdown:
+			healthy = false
+			status = "ShuttingDown"
+		default:
+		}
+	}
+
+	var storeVer uint64
+	if s.Store != nil {
+		storeVer = s.Store.GetVersion()
+	}
+
+	now := time.Now().UTC()
 	return core.StatusInfo{
-		Healthy:       true,
-		Status:        "Operational",
+		Healthy:       healthy,
+		Status:        status,
 		Version:       ver,
-		StoreVersion:  s.Store.GetVersion(),
-		Timestamp:     time.Now().Unix(),
+		StoreVersion:  storeVer,
+		Timestamp:     now.Unix(),
+		TimestampUTC:  now.Format(time.RFC3339),
 		ActiveClients: s.GetActiveClients(),
 		ClientNames:   s.GetClientNames(),
 	}, nil

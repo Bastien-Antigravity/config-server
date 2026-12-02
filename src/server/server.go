@@ -85,17 +85,20 @@ func (m *clientMailbox) Close() {
 
 // Server represents the Config Server.
 type Server struct {
-	Logger        interfaces.Logger
-	Store         *store.Store
-	Persistence   *store.PersistenceManager
-	AppConfig     *utilconf.AppConfig // Toolbox Config
-	listeners     atomic.Pointer[map[string]*clientMailbox]
-	listenersLock sync.Mutex
-	broadcastMu   sync.Mutex
-	shutdown      chan struct{}
-	dirty         atomic.Bool
-	onUpdate      atomic.Pointer[func()]
-	serverSock    atomic.Pointer[factory.Socket]
+	Logger                interfaces.Logger
+	Store                 *store.Store
+	Persistence           *store.PersistenceManager
+	AppConfig             *utilconf.AppConfig // Toolbox Config
+	listeners             atomic.Pointer[map[string]*clientMailbox]
+	listenersLock         sync.Mutex
+	broadcastMu           sync.Mutex
+	shutdown              chan struct{}
+	dirty                 atomic.Bool
+	registryDirty         atomic.Bool
+	registryWorkerRunning atomic.Bool
+	registryDebounce      time.Duration
+	onUpdate              atomic.Pointer[func()]
+	serverSock            atomic.Pointer[factory.Socket]
 }
 
 // SetOnUpdate atomically registers the callback invoked when configuration state changes.
@@ -112,11 +115,12 @@ func (s *Server) SetOnUpdate(cb func()) {
 // NewServer creates a new Config Server.
 func NewServer(ac *utilconf.AppConfig, logger interfaces.Logger, st *store.Store, pm *store.PersistenceManager) *Server {
 	srv := &Server{
-		AppConfig:   ac,
-		Logger:      logger,
-		Store:       st,
-		Persistence: pm,
-		shutdown:    make(chan struct{}),
+		AppConfig:        ac,
+		Logger:           logger,
+		Store:            st,
+		Persistence:      pm,
+		shutdown:         make(chan struct{}),
+		registryDebounce: 50 * time.Millisecond,
 	}
 	initialListeners := make(map[string]*clientMailbox)
 	srv.listeners.Store(&initialListeners)
@@ -334,7 +338,7 @@ func (s *Server) addListener(name string, mailbox *clientMailbox) {
 	next[name] = mailbox
 	s.listeners.Store(&next)
 	s.listenersLock.Unlock()
-	go s.broadcastRegistry()
+	s.scheduleRegistryBroadcast()
 }
 
 // -----------------------------------------------------------------------------
@@ -357,7 +361,35 @@ func (s *Server) removeListener(name string, mailbox *clientMailbox) {
 		}
 	}
 	s.listenersLock.Unlock()
-	go s.broadcastRegistry()
+	s.scheduleRegistryBroadcast()
+}
+
+func (s *Server) scheduleRegistryBroadcast() {
+	s.registryDirty.Store(true)
+	if !s.registryWorkerRunning.CompareAndSwap(false, true) {
+		return
+	}
+	debounce := s.registryDebounce
+	if debounce <= 0 {
+		debounce = 50 * time.Millisecond
+	}
+	go func() {
+		defer s.registryWorkerRunning.Store(false)
+		for s.registryDirty.Load() {
+			if s.shutdown != nil {
+				select {
+				case <-s.shutdown:
+					return
+				case <-time.After(debounce):
+				}
+			} else {
+				time.Sleep(debounce)
+			}
+			if s.registryDirty.Swap(false) {
+				s.broadcastRegistry()
+			}
+		}
+	}()
 }
 
 // -----------------------------------------------------------------------------
@@ -469,11 +501,10 @@ func (s *Server) broadcastUpdateLocked(cmd schemas.ConfigMsg_Cmd, payload []byte
 		return
 	}
 
-	verInt32 := int32(version)
 	msg := &schemas.ConfigMsg{
 		Command: cmd,
 		Payload: payload,
-		Version: verInt32,
+		Version: version,
 	}
 	bytes, err := proto.Marshal(msg)
 	if err != nil {
@@ -488,7 +519,7 @@ func (s *Server) broadcastUpdateLocked(cmd schemas.ConfigMsg_Cmd, payload []byte
 			fullMsg := &schemas.ConfigMsg{
 				Command: schemas.ConfigMsg_FULL_REFRESH,
 				Payload: fullPayload,
-				Version: verInt32,
+				Version: version,
 			}
 			fullRefreshBytes, _ = proto.Marshal(fullMsg)
 		}

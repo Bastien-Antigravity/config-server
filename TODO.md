@@ -45,15 +45,15 @@ tags:
 ### High Findings
 
 - [x] **[RESOLVED] Broadcast ordering**: TCP and Controller mutations now return the exact committed store snapshot & version inside `Store` critical sections and enqueue outbound frames synchronously under `s.broadcastMu` without unordered goroutines (`src/core/request_handler.go`, `src/server/controller.go`, `src/server/server.go`).
-- [x] **[RESOLVED] Revisions are now persisted alongside config state**: `PersistenceManager` saves/loads `__store_version__` envelopes (`SaveWithVersion`/`LoadWithVersion`) while keeping backward compatibility with legacy flat JSON files, and `distributed-config` clients adopt authoritative `GET_SYNC`/`FULL_REFRESH` versions after server restarts. (`ConfigMsg.Version` wire width remains `int32` across the shared proto schema).
+- [x] **[RESOLVED] Revisions are now persisted alongside config state**: `PersistenceManager` saves/loads `__store_version__` envelopes (`SaveWithVersion`/`LoadWithVersion`) while keeping backward compatibility with legacy flat JSON files, and `distributed-config` clients adopt authoritative `GET_SYNC`/`FULL_REFRESH` versions after server restarts (`ConfigMsg.Version` upgraded to `uint64` across `distributed-config` and `config-server`).
 
 - [x] **[RESOLVED] Reload error handling ignores persistence failures**: `ReloadConfig` now logs and returns `fmt.Errorf("failed to load persisted store: %w", err)` when `s.Persistence.Load()` fails, and `persistenceWorker` / `SaveSync` re-mark `s.dirty.Store(true)` when `s.Persistence.Save()` fails so failed saves are retried on the next tick.
   - Evidence: `src/server/server.go: ReloadConfig`, `flushDirtyOnce`, and `SaveSync`.
   - Verified by `TestServer_PersistenceRetryAndReloadErrorPropagation`.
 
-- [ ] **[STATIC REVIEW] Management API lacks authentication/authorization**: REST mutation endpoints and wildcard CORS are reachable without an authentication or authorization guard. This includes set, reload, persist, list, status, and contracts endpoints.
-  - Evidence: `src/rest/rest_handler.go: Handler`.
-  - Required coverage: unauthorized set/reload/persist requests, origin constraints, authenticated mutation success, cross-service access denial.
+- [x] **[RESOLVED] Management API authentication & trusted Origin guard**: REST mutation and read routes enforce Bearer / `X-API-Key` token authentication (`SetAPIToken` / `SetAppConfig` live secret decryption) while keeping `/api/v1/status`, `/api/v1/config/status`, `/api/v1/contracts`, and `/static/*` public, and enforce dynamic trusted browser `Origin` allowlists.
+  - Evidence: `src/rest/rest_handler.go`.
+  - Verified by `TestHandler_BearerTokenAuthEnforcement` and `TestHandler_OriginGuardBlocksCrossSiteBrowserRequests`.
 
 - [x] **[RESOLVED] Management protocol OCC and delete parity**: Added `POST /api/v1/config/delete` (REST + OpenMFE), `DeleteConfig` RPC, `SetConfigRequest.expected_version`, and `GetStatusResponse.store_version` (gRPC).
   - Verified by `TestHandler_DeleteConfigAndValidation` (`src/rest`) and `TestControlServiceImpl_DeleteAndOCCConflict` (`src/grpc_control`).
@@ -64,13 +64,13 @@ tags:
 
 - [x] **[RESOLVED] `PersistConfig` executes durable synchronous commit**: `Server.PersistConfig` now calls `SaveSync()` returning disk I/O errors directly to REST, gRPC, and Telegram callers (`TestServer_PersistConfigDurableSave`).
 
-- [ ] **[STATIC REVIEW] REST timestamps do not follow the ecosystem UTC RFC3339 contract**: Several REST responses use Unix seconds rather than RFC3339 UTC strings.
+- [x] **[RESOLVED] REST timestamps follow backward-compatible UTC RFC3339 contract**: All REST responses include RFC3339 `timestamp_utc` alongside legacy Unix `timestamp`.
   - Evidence: `src/rest/rest_handler.go`.
-  - Required coverage: status/config/reload/persist response timestamp format and UTC suffix/value assertions.
+  - Verified by `TestHandlerConfigEndpoints` and `TestPhase3Hardening`.
 
 - [x] **[RESOLVED] REST set/delete requests enforce strict body constraints**: `handleSetConfig` and `handleDeleteConfig` apply `http.MaxBytesReader` (1 MB limit) and return `400 Bad Request` on missing `section`/`key` (`TestHandler_DeleteConfigAndValidation`).
 
-- [x] **[RESOLVED] Registry broadcasts are serialized**: `broadcastRegistry` acquires `s.broadcastMu` before reading `s.listeners` and enqueueing `BROADCAST_REGISTRY`, preventing out-of-order registry frames under listener churn.
+- [x] **[RESOLVED] Registry broadcasts are serialized and debounced**: `scheduleRegistryBroadcast` coalesces burst joins/leaves (`50ms` window) and `broadcastRegistry` acquires `s.broadcastMu` before reading `s.listeners` (`TestServer_RegistryBroadcastDebouncesBurstJoins`).
 
 - [ ] **[STATIC REVIEW] Health reporting is unconditional**: `GetStatus` returns `Healthy: true` regardless of persistence, listener, network, or internal degradation state.
   - Evidence: `src/server/controller.go: GetStatus`.
@@ -80,7 +80,7 @@ tags:
 
 - [x] **[RESOLVED] TEST coverage — persistence crash/recovery and reload failures**: Covered by `TestServer_PersistenceRetryAndReloadErrorPropagation`, `TestServer_PersistConfigDurableSave`, and `TestPersistenceVersionEnvelopeAndLegacyCompat`.
 
-- [ ] **[STATIC REVIEW] TEST gap — API security contract**: Existing REST tests validate CORS and status/method behavior but do not test authorization or mutation denial from unauthorized clients.
+- [x] **[RESOLVED] TEST coverage — API security contract**: Covered by `TestHandler_BearerTokenAuthEnforcement`, `TestHandler_OriginGuardBlocksCrossSiteBrowserRequests`, and `TestPhase1Hardening`.
 
 - [x] **[RESOLVED] TEST coverage — OCC/revision continuity**: Covered by `TestPersistenceVersionEnvelopeAndLegacyCompat`, `TestServer_ReloadPreservesBaselineAndFiltersWildcardIP`, and `TestProtoHandler_ServerRestartResetAndAckDedup`.
 

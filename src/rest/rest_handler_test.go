@@ -19,9 +19,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/Bastien-Antigravity/config-server/src/core"
 	"github.com/Bastien-Antigravity/config-server/src/store"
@@ -63,6 +65,12 @@ type mockControl struct {
 	reloadCalls    int
 	persistCalls   int
 	deleteRequests []struct{ section, key string }
+	failSet        bool
+	failDelete     bool
+	failList       bool
+	failReload     bool
+	failPersist    bool
+	failStatus     bool
 }
 
 func (m *mockControl) GetConfig(ctx context.Context, section, key string) (string, bool, error) {
@@ -74,6 +82,9 @@ func (m *mockControl) GetConfig(ctx context.Context, section, key string) (strin
 }
 
 func (m *mockControl) SetConfig(ctx context.Context, section, key, value string) error {
+	if m.failSet {
+		return fmt.Errorf("simulated set failure")
+	}
 	m.setRequests = append(m.setRequests, struct{ section, key, value string }{section, key, value})
 	return nil
 }
@@ -90,25 +101,40 @@ func (m *mockControl) GetStoreVersion(ctx context.Context) uint64 {
 }
 
 func (m *mockControl) DeleteConfig(ctx context.Context, section, key string) error {
+	if m.failDelete {
+		return fmt.Errorf("simulated delete failure")
+	}
 	m.deleteRequests = append(m.deleteRequests, struct{ section, key string }{section, key})
 	return nil
 }
 
 func (m *mockControl) ListConfig(ctx context.Context) (store.ConfigMap, error) {
+	if m.failList {
+		return nil, fmt.Errorf("simulated list failure")
+	}
 	return m.config, nil
 }
 
 func (m *mockControl) ReloadConfig(ctx context.Context) error {
+	if m.failReload {
+		return fmt.Errorf("simulated reload failure")
+	}
 	m.reloadCalls++
 	return nil
 }
 
 func (m *mockControl) PersistConfig(ctx context.Context) error {
+	if m.failPersist {
+		return fmt.Errorf("simulated persist failure")
+	}
 	m.persistCalls++
 	return nil
 }
 
 func (m *mockControl) GetStatus(ctx context.Context) (core.StatusInfo, error) {
+	if m.failStatus {
+		return core.StatusInfo{}, fmt.Errorf("simulated status failure")
+	}
 	return m.status, nil
 }
 
@@ -190,6 +216,13 @@ func TestHandlerConfigEndpoints(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected set status 200, got %d", rr.Code)
 	}
+	var setResp httpControlResponse
+	if err := json.NewDecoder(rr.Body).Decode(&setResp); err != nil || !setResp.Success {
+		t.Fatalf("failed to decode set response: %+v (err: %v)", setResp, err)
+	}
+	if _, err := time.Parse(time.RFC3339, setResp.TimestampUTC); err != nil {
+		t.Fatalf("expected valid RFC3339 timestamp_utc on /set, got %q (%v)", setResp.TimestampUTC, err)
+	}
 	if len(control.setRequests) != 1 || control.setRequests[0].key != "password" {
 		t.Fatalf("expected set request to be recorded, got %+v", control.setRequests)
 	}
@@ -220,6 +253,9 @@ func TestHandlerConfigEndpoints(t *testing.T) {
 	}
 	if !statusResp.Healthy || statusResp.ActiveClients != 2 {
 		t.Fatalf("unexpected status response: %+v", statusResp)
+	}
+	if _, err := time.Parse(time.RFC3339, statusResp.TimestampUTC); err != nil {
+		t.Fatalf("expected valid RFC3339 timestamp_utc on /status, got %q (%v)", statusResp.TimestampUTC, err)
 	}
 }
 
@@ -336,5 +372,159 @@ func TestHandler_DeleteConfigAndValidation(t *testing.T) {
 	handler.ServeHTTP(rr, req)
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 Bad Request for >1MB body, got %d", rr.Code)
+	}
+}
+
+// -----------------------------------------------------------------------------
+
+func TestHandler_BearerTokenAuthEnforcement(t *testing.T) {
+	control := &mockControl{
+		config: store.ConfigMap{"app": {"mode": "prod"}},
+		status: core.StatusInfo{Healthy: true, Status: "Operational", Version: "1.0.0"},
+	}
+	rh := NewRESTHandler(control, &mockLogger{})
+	rh.SetAPIToken("super-secret-fleet-token")
+	handler := rh.Handler()
+
+	// 1. Unauthenticated request to protected routes must fail with 401
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodGet, "/api/v1/config/list", ""},
+		{http.MethodGet, "/api/v1/config/get?section=app&key=mode", ""},
+		{http.MethodPost, "/api/v1/config/set", `{"section":"app","key":"k","value":"v"}`},
+		{http.MethodPost, "/api/v1/config/delete", `{"section":"app","key":"k"}`},
+		{http.MethodPost, "/api/v1/config/reload", ""},
+		{http.MethodPost, "/api/v1/config/persist", ""},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, bytes.NewBufferString(tc.body))
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("%s %s without token: expected 401, got %d", tc.method, tc.path, rr.Code)
+		}
+	}
+
+	// 2. Wrong bearer token must fail with 401
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/config/set", bytes.NewBufferString(`{"section":"app","key":"k","value":"v"}`))
+	req.Header.Set("Authorization", "Bearer wrong-token")
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for wrong bearer token, got %d", rr.Code)
+	}
+
+	// 3. Valid Bearer token succeeds with 200
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/config/set", bytes.NewBufferString(`{"section":"app","key":"k","value":"v"}`))
+	req.Header.Set("Authorization", "Bearer super-secret-fleet-token")
+	rr = httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 with valid bearer token, got %d", rr.Code)
+	}
+
+	// 4. Public health/discovery/static routes remain accessible without token
+	for _, pubPath := range []string{"/api/v1/status", "/api/v1/contracts", "/static/js/mfe-loader.js"} {
+		pubReq := httptest.NewRequest(http.MethodGet, pubPath, nil)
+		pubRR := httptest.NewRecorder()
+		handler.ServeHTTP(pubRR, pubReq)
+		if pubRR.Code != http.StatusOK {
+			t.Fatalf("public route %s: expected 200 without token, got %d", pubPath, pubRR.Code)
+		}
+	}
+}
+
+// -----------------------------------------------------------------------------
+
+func TestHandler_CrossOriginMutationRejected(t *testing.T) {
+	control := &mockControl{
+		status: core.StatusInfo{Healthy: true, Status: "Operational"},
+	}
+	rh := NewRESTHandler(control, &mockLogger{})
+	rh.SetAllowedOrigins([]string{"http://127.0.0.1:5000"})
+	handler := rh.Handler()
+
+	// 1. Untrusted Origin on mutation must be rejected with 403 Forbidden
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/config/set", bytes.NewBufferString(`{"section":"app","key":"k","value":"v"}`))
+	req.Host = "127.0.0.1:3308"
+	req.Header.Set("Origin", "https://evil.example")
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden for untrusted Origin on POST /set, got %d", rr.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/config/delete", bytes.NewBufferString(`{"section":"app","key":"k"}`))
+	req.Host = "127.0.0.1:3308"
+	req.Header.Set("Origin", "https://evil.example")
+	rr = httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden for untrusted Origin on POST /delete, got %d", rr.Code)
+	}
+
+	// 2. Trusted Origin succeeds with 200 OK and echoes exact Origin header
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/config/set", bytes.NewBufferString(`{"section":"app","key":"k","value":"v"}`))
+	req.Host = "127.0.0.1:3308"
+	req.Header.Set("Origin", "http://127.0.0.1:5000")
+	rr = httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for trusted Origin, got %d", rr.Code)
+	}
+	if got := rr.Header().Get("Access-Control-Allow-Origin"); got != "http://127.0.0.1:5000" {
+		t.Fatalf("expected exact Access-Control-Allow-Origin header, got %q", got)
+	}
+}
+
+// -----------------------------------------------------------------------------
+
+func TestHandler_ControllerErrorsReturn5xx(t *testing.T) {
+	control := &mockControl{
+		failSet:     true,
+		failDelete:  true,
+		failList:    true,
+		failReload:  true,
+		failPersist: true,
+		status:      core.StatusInfo{Healthy: false, Status: "Degraded"},
+	}
+	handler := newTestHandler(t, control)
+
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodGet, "/api/v1/config/list", ""},
+		{http.MethodPost, "/api/v1/config/set", `{"section":"app","key":"k","value":"v"}`},
+		{http.MethodPost, "/api/v1/config/delete", `{"section":"app","key":"k"}`},
+		{http.MethodPost, "/api/v1/config/reload", ""},
+		{http.MethodPost, "/api/v1/config/persist", ""},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, bytes.NewBufferString(tc.body))
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+		if rr.Code != http.StatusInternalServerError {
+			t.Fatalf("%s %s error: expected 500, got %d", tc.method, tc.path, rr.Code)
+		}
+	}
+
+	// Unhealthy status must return 503 Service Unavailable
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/status", nil)
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 for unhealthy status, got %d", rr.Code)
+	}
+
+	// GetStatus error must also return 503 Service Unavailable
+	control.failStatus = true
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/status", nil)
+	rr = httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 for GetStatus error, got %d", rr.Code)
 	}
 }

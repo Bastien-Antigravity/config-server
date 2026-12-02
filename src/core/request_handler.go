@@ -59,7 +59,7 @@ func ProcessRequestWithVersion(data []byte, s *store.Store, broadcast func(confi
 	case config.ConfigMsg_GET_SYNC, config.ConfigMsg_FULL_REFRESH:
 		resp.Command = req.Command
 		snapshot, ver := s.GetWithVersion()
-		resp.Version = int32(ver)
+		resp.Version = ver
 		payload, _ := json.Marshal(snapshot)
 		resp.Payload = payload
 
@@ -84,17 +84,14 @@ func ProcessRequestWithVersion(data []byte, s *store.Store, broadcast func(confi
 			}
 		}
 
-		var expectedVer uint64
-		if req.Version > 0 {
-			expectedVer = uint64(req.Version)
-		}
+		expectedVer := req.Version
 		committedSnap, committedVer, err := s.UpdateAtomicWithVersion(expectedVer, func(current store.ConfigMap) (store.ConfigMap, error) {
 			return helpers.ApplyUpdates(current, updates), nil
 		})
 
 		if err == nil {
 			resp.Command = config.ConfigMsg_ACK
-			resp.Version = int32(committedVer)
+			resp.Version = committedVer
 
 			if triggerSave != nil {
 				triggerSave()
@@ -110,7 +107,7 @@ func ProcessRequestWithVersion(data []byte, s *store.Store, broadcast func(confi
 			}
 		} else if errors.Is(err, store.ErrVersionMismatch) {
 			resp.Command = config.ConfigMsg_ERROR
-			resp.Version = int32(s.GetVersion())
+			resp.Version = s.GetVersion()
 			resp.Payload = []byte("version mismatch conflict")
 		} else {
 			resp.Command = config.ConfigMsg_ERROR
@@ -136,10 +133,7 @@ func ProcessRequestWithVersion(data []byte, s *store.Store, broadcast func(confi
 			}
 		}
 
-		var expectedVer uint64
-		if req.Version > 0 {
-			expectedVer = uint64(req.Version)
-		}
+		expectedVer := req.Version
 		committedSnap, committedVer, err := s.UpdateAtomicWithVersion(expectedVer, func(sandbox store.ConfigMap) (store.ConfigMap, error) {
 			for section, keys := range deletions {
 				if secMap, ok := sandbox[section]; ok {
@@ -157,7 +151,7 @@ func ProcessRequestWithVersion(data []byte, s *store.Store, broadcast func(confi
 
 		if err == nil {
 			resp.Command = config.ConfigMsg_ACK
-			resp.Version = int32(committedVer)
+			resp.Version = committedVer
 
 			if triggerSave != nil {
 				triggerSave()
@@ -169,7 +163,7 @@ func ProcessRequestWithVersion(data []byte, s *store.Store, broadcast func(confi
 			}
 		} else if errors.Is(err, store.ErrVersionMismatch) {
 			resp.Command = config.ConfigMsg_ERROR
-			resp.Version = int32(s.GetVersion())
+			resp.Version = s.GetVersion()
 			resp.Payload = []byte("version mismatch conflict")
 		} else {
 			resp.Command = config.ConfigMsg_ERROR
