@@ -1,23 +1,24 @@
-package helpers
+package core
 
 // =============================================================================
 // ESSENTIAL PROCESS:
-// Performs deep merge updates between current configuration map state and incoming delta key-value updates.
+// Performs secret redaction for audit logging and structural delta merging between
+// configuration maps while preserving immutability of existing sections.
 //
 // DATA FLOW:
-// 1. Input: Current ConfigMap and incoming updates ConfigMap.
-// 2. Logic: Creates a deep copy of current state and overlays incoming section/key pairs.
-// 3. Output: Newly allocated merged ConfigMap.
+// 1. Input: Sensitive key/value pairs or current ConfigMap + delta updates.
+// 2. Logic: Redacts secrets on logs and clones only mutated sections in ApplyUpdates.
+// 3. Output: Redacted display strings or newly allocated merged ConfigMap.
 //
 // KEY PARAMETERS:
-// - current: Active configuration snapshot.
-// - updates: Delta configuration mapping to merge.
+// - RedactValue: Masks ENC(...) and credential keys prior to logging.
+// - ApplyUpdates: Structural-sharing delta merge supporting "__DELETED__" sentinel.
 // =============================================================================
 
 import (
 	"strings"
 
-	"github.com/Bastien-Antigravity/config-server/src/store"
+	"github.com/Bastien-Antigravity/config-server/src/models"
 )
 
 // -----------------------------------------------------------------------------
@@ -44,8 +45,8 @@ func RedactValue(key, value string) string {
 // ApplyUpdates performs an efficient granular merge between current configuration
 // and incoming updates, cloning only the touched sections while structurally sharing untouched sections.
 // It also supports key deletions via the "__DELETED__" sentinel value.
-func ApplyUpdates(current, updates store.ConfigMap) store.ConfigMap {
-	newConf := make(store.ConfigMap, len(current)+len(updates))
+func ApplyUpdates(current, updates models.ConfigMap) models.ConfigMap {
+	newConf := make(models.ConfigMap, len(current)+len(updates))
 	for sec, kv := range current {
 		newConf[sec] = kv
 	}

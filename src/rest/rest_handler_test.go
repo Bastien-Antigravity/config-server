@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/Bastien-Antigravity/config-server/src/core"
+	"github.com/Bastien-Antigravity/config-server/src/models"
 	"github.com/Bastien-Antigravity/config-server/src/store"
 	"github.com/Bastien-Antigravity/universal-logger/src/interfaces"
 )
@@ -201,7 +202,7 @@ func TestHandlerConfigEndpoints(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected list status 200, got %d", rr.Code)
 	}
-	var listResp httpListResponse
+	var listResp models.HTTPListResponse
 	if err := json.NewDecoder(rr.Body).Decode(&listResp); err != nil {
 		t.Fatalf("failed to decode list response: %v", err)
 	}
@@ -216,7 +217,7 @@ func TestHandlerConfigEndpoints(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected set status 200, got %d", rr.Code)
 	}
-	var setResp httpControlResponse
+	var setResp models.HTTPControlResponse
 	if err := json.NewDecoder(rr.Body).Decode(&setResp); err != nil || !setResp.Success {
 		t.Fatalf("failed to decode set response: %+v (err: %v)", setResp, err)
 	}
@@ -247,7 +248,7 @@ func TestHandlerConfigEndpoints(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected status endpoint status 200, got %d", rr.Code)
 	}
-	var statusResp httpStatusResponse
+	var statusResp models.HTTPStatusResponse
 	if err := json.NewDecoder(rr.Body).Decode(&statusResp); err != nil {
 		t.Fatalf("failed to decode status response: %v", err)
 	}
@@ -322,7 +323,7 @@ func TestHandler_SetConfig_OCCConflict(t *testing.T) {
 		t.Fatalf("expected status 409 Conflict for OCC mismatch, got %d", rr.Code)
 	}
 
-	var resp httpControlResponse
+	var resp models.HTTPControlResponse
 	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
 		t.Fatalf("failed to decode response: %v", err)
 	}

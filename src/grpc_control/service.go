@@ -23,7 +23,7 @@ import (
 	"time"
 
 	"github.com/Bastien-Antigravity/config-server/src/core"
-	"github.com/Bastien-Antigravity/config-server/src/helpers"
+	"github.com/Bastien-Antigravity/config-server/src/interfaces"
 	"github.com/Bastien-Antigravity/config-server/src/store"
 
 	toolbox_wiretap "github.com/Bastien-Antigravity/microservice-toolbox/go/pkg/wiretap"
@@ -37,14 +37,14 @@ import (
 type ControlServiceImpl struct {
 	UnimplementedConfigControlServiceServer
 	Name       string
-	controller core.ConfigController
+	controller interfaces.ConfigController
 	logger     unilog_interfaces.Logger
 }
 
 // -----------------------------------------------------------------------------
 
 // NewControlService creates a new ControlServiceImpl instance
-func NewControlService(controller core.ConfigController, logger unilog_interfaces.Logger) *ControlServiceImpl {
+func NewControlService(controller interfaces.ConfigController, logger unilog_interfaces.Logger) *ControlServiceImpl {
 	return &ControlServiceImpl{
 		Name:       "GRPCControlService",
 		controller: controller,
@@ -82,7 +82,7 @@ func (s *ControlServiceImpl) GetConfig(ctx context.Context, req *GetConfigReques
 // SetConfig updates a configuration value atomically (supporting optional OCC via expected_version)
 func (s *ControlServiceImpl) SetConfig(ctx context.Context, req *SetConfigRequest) (*ControlResponse, error) {
 	start := time.Now()
-	s.logger.Info("%s : received SetConfig request for [%s] %s = %s (expected_version: %d)", s.Name, req.Section, req.Key, helpers.RedactValue(req.Key, req.Value), req.ExpectedVersion)
+	s.logger.Info("%s : received SetConfig request for [%s] %s = %s (expected_version: %d)", s.Name, req.Section, req.Key, core.RedactValue(req.Key, req.Value), req.ExpectedVersion)
 
 	var err error
 	if req.ExpectedVersion > 0 {

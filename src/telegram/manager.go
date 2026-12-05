@@ -24,7 +24,7 @@ import (
 	"strconv"
 
 	"github.com/Bastien-Antigravity/config-server/src/core"
-	"github.com/Bastien-Antigravity/config-server/src/helpers"
+	"github.com/Bastien-Antigravity/config-server/src/interfaces"
 
 	toolbox_config "github.com/Bastien-Antigravity/microservice-toolbox/go/pkg/config"
 	toolbox_lifecycle "github.com/Bastien-Antigravity/microservice-toolbox/go/pkg/lifecycle"
@@ -37,12 +37,12 @@ import (
 // MenuManager orchestrates the rebuild operations of the Telegram interactive menus.
 type MenuManager struct {
 	tc         *toolbox_teleclient.TeleClient
-	controller core.ConfigController
+	controller interfaces.ConfigController
 	logger     unilog_ifaces.Logger
 }
 
 // NewMenuManager creates a new MenuManager.
-func NewMenuManager(tc *toolbox_teleclient.TeleClient, controller core.ConfigController, logger unilog_ifaces.Logger) *MenuManager {
+func NewMenuManager(tc *toolbox_teleclient.TeleClient, controller interfaces.ConfigController, logger unilog_ifaces.Logger) *MenuManager {
 	return &MenuManager{
 		tc:         tc,
 		controller: controller,
@@ -96,7 +96,7 @@ func (m *MenuManager) BuildActions() ([]toolbox_teleclient.Action, error) {
 
 		var keyActions []toolbox_teleclient.Action
 		for _, kName := range keyNames {
-			vVal := helpers.RedactValue(kName, keys[kName])
+			vVal := core.RedactValue(kName, keys[kName])
 			secCopy := sName
 			keyCopy := kName
 
@@ -114,7 +114,7 @@ func (m *MenuManager) BuildActions() ([]toolbox_teleclient.Action, error) {
 							if input == "" {
 								return nil
 							}
-							m.logger.Info("Telegram update: [%s] %s = %s", secCopy, keyCopy, helpers.RedactValue(keyCopy, input))
+							m.logger.Info("Telegram update: [%s] %s = %s", secCopy, keyCopy, core.RedactValue(keyCopy, input))
 							return m.controller.SetConfig(context.Background(), secCopy, keyCopy, input)
 						},
 					},

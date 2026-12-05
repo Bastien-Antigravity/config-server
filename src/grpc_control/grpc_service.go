@@ -22,8 +22,9 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/Bastien-Antigravity/config-server/src/server"
+	"github.com/Bastien-Antigravity/config-server/src/interfaces"
 
+	toolbox_config "github.com/Bastien-Antigravity/microservice-toolbox/go/pkg/config"
 	unilog_interfaces "github.com/Bastien-Antigravity/universal-logger/src/interfaces"
 
 	"google.golang.org/grpc"
@@ -40,7 +41,7 @@ type GRPCService struct {
 	server   *grpc.Server
 	listener net.Listener
 	logger   unilog_interfaces.Logger
-	srv      *server.Server
+	ctrl     interfaces.ConfigController
 	running  atomic.Bool
 
 	ControlService *ControlServiceImpl
@@ -48,10 +49,9 @@ type GRPCService struct {
 
 // -----------------------------------------------------------------------------
 
-// NewGRPCService creates a new GRPCService instance
-func NewGRPCService(srv *server.Server, logger unilog_interfaces.Logger) (*GRPCService, error) {
-	// Use Toolbox Smart Resolver for Binding (Shadow Port Protocol)
-	addr, err := srv.AppConfig.GetGRPCListenAddr("config_server")
+// NewGRPCService creates a new GRPCService instance bound to AppConfig's gRPC shadow port.
+func NewGRPCService(appConfig *toolbox_config.AppConfig, ctrl interfaces.ConfigController, logger unilog_interfaces.Logger) (*GRPCService, error) {
+	addr, err := appConfig.GetGRPCListenAddr("config_server")
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve gRPC address: %w", err)
 	}
@@ -61,7 +61,6 @@ func NewGRPCService(srv *server.Server, logger unilog_interfaces.Logger) (*GRPCS
 		return nil, fmt.Errorf("failed to listen on %s: %w", addr, err)
 	}
 
-	// Create gRPC server with options
 	serverOptions := []grpc.ServerOption{
 		grpc.MaxRecvMsgSize(10 * 1024 * 1024), // 10MB
 		grpc.MaxSendMsgSize(10 * 1024 * 1024), // 10MB
@@ -73,7 +72,7 @@ func NewGRPCService(srv *server.Server, logger unilog_interfaces.Logger) (*GRPCS
 		server:   server,
 		listener: listener,
 		logger:   logger,
-		srv:      srv,
+		ctrl:     ctrl,
 	}, nil
 }
 
@@ -85,7 +84,7 @@ func (g *GRPCService) Start() error {
 	g.logger.Info("Starting gRPC management service on %s", g.listener.Addr().String())
 
 	// Register services
-	g.ControlService = NewControlService(g.srv, g.logger)
+	g.ControlService = NewControlService(g.ctrl, g.logger)
 	RegisterConfigControlServiceServer(g.server, g.ControlService)
 
 	// Register health service

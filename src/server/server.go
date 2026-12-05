@@ -18,7 +18,6 @@ package server
 // =============================================================================
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -26,13 +25,15 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Bastien-Antigravity/config-server/src/interfaces"
+	"github.com/Bastien-Antigravity/config-server/src/models"
 	"github.com/Bastien-Antigravity/config-server/src/store"
 
 	schemas "github.com/Bastien-Antigravity/distributed-config/src/schemas"
 	utilconf "github.com/Bastien-Antigravity/microservice-toolbox/go/pkg/config"
 	factory "github.com/Bastien-Antigravity/safe-socket"
 	socket_interfaces "github.com/Bastien-Antigravity/safe-socket/src/interfaces"
-	"github.com/Bastien-Antigravity/universal-logger/src/interfaces"
+	unilog_interfaces "github.com/Bastien-Antigravity/universal-logger/src/interfaces"
 
 	"google.golang.org/protobuf/proto"
 )
@@ -83,9 +84,9 @@ func (m *clientMailbox) Close() {
 
 // -----------------------------------------------------------------------------
 
-// Server represents the Config Server.
+// Server represents the Config Server SafeSocket TCP daemon.
 type Server struct {
-	Logger                interfaces.Logger
+	Logger                unilog_interfaces.Logger
 	Store                 *store.Store
 	Persistence           *store.PersistenceManager
 	AppConfig             *utilconf.AppConfig // Toolbox Config
@@ -101,6 +102,9 @@ type Server struct {
 	serverSock            atomic.Pointer[factory.Socket]
 }
 
+// Ensure *Server implements interfaces.PeerBroadcaster.
+var _ interfaces.PeerBroadcaster = (*Server)(nil)
+
 // SetOnUpdate atomically registers the callback invoked when configuration state changes.
 func (s *Server) SetOnUpdate(cb func()) {
 	if cb == nil {
@@ -113,7 +117,7 @@ func (s *Server) SetOnUpdate(cb func()) {
 // -----------------------------------------------------------------------------
 
 // NewServer creates a new Config Server.
-func NewServer(ac *utilconf.AppConfig, logger interfaces.Logger, st *store.Store, pm *store.PersistenceManager) *Server {
+func NewServer(ac *utilconf.AppConfig, logger unilog_interfaces.Logger, st *store.Store, pm *store.PersistenceManager) *Server {
 	srv := &Server{
 		AppConfig:        ac,
 		Logger:           logger,
@@ -260,6 +264,41 @@ func (s *Server) broadcastFullRefreshLocked(snap store.ConfigMap, version uint64
 	s.broadcastUpdateLocked(schemas.ConfigMsg_FULL_REFRESH, payload, version)
 }
 
+// WithBroadcastLock executes fn while holding the server broadcast serialization lock.
+func (s *Server) WithBroadcastLock(fn func() error) error {
+	s.broadcastMu.Lock()
+	defer s.broadcastMu.Unlock()
+	return fn()
+}
+
+// BroadcastDelta sends a delta configuration update to all connected clients. Caller holds broadcastMu via WithBroadcastLock.
+func (s *Server) BroadcastDelta(delta models.ConfigMap, version uint64) {
+	s.broadcastConfigLocked(delta, version)
+}
+
+// BroadcastFullRefreshSnapshot sends a full configuration snapshot to all connected clients. Caller holds broadcastMu via WithBroadcastLock.
+func (s *Server) BroadcastFullRefreshSnapshot(snapshot models.ConfigMap, version uint64) {
+	s.broadcastFullRefreshLocked(snapshot, version)
+}
+
+// ActiveClientStats returns the active client count and sorted client names lock-free.
+func (s *Server) ActiveClientStats() (int, []string) {
+	return s.GetActiveClients(), s.GetClientNames()
+}
+
+// IsShuttingDown reports whether the server shutdown channel has been closed.
+func (s *Server) IsShuttingDown() bool {
+	if s.shutdown == nil {
+		return false
+	}
+	select {
+	case <-s.shutdown:
+		return true
+	default:
+		return false
+	}
+}
+
 // GetActiveClients returns the current number of connected clients lock-free.
 func (s *Server) GetActiveClients() int {
 	ptr := s.listeners.Load()
@@ -282,36 +321,6 @@ func (s *Server) GetClientNames() []string {
 	}
 	sort.Strings(names)
 	return names
-}
-
-// ReloadConfig reloads the configuration from the base YAML file and persistence store,
-// re-merging AppConfig baseline capabilities before broadcasting a FULL_REFRESH.
-func (s *Server) ReloadConfig(ctx context.Context) error {
-	s.Logger.Info("Reloading configuration from disk...")
-
-	if err := s.AppConfig.Config.Reload(); err != nil {
-		return fmt.Errorf("failed to reload config: %w", err)
-	}
-
-	var persisted store.ConfigMap
-	var persistedVer uint64
-	if s.Persistence != nil {
-		loaded, ver, err := s.Persistence.LoadWithVersion()
-		if err != nil {
-			s.Logger.Error("Failed to load persisted store during reload: %v", err)
-			return fmt.Errorf("failed to load persisted store: %w", err)
-		}
-		persisted = loaded
-		persistedVer = ver
-	}
-
-	merged := s.BuildBaselineConfig(persisted)
-	s.broadcastMu.Lock()
-	ver := s.Store.ReplaceWithVersion(merged, persistedVer)
-	s.Logger.Info("Config reloaded successfully (version: %d)", ver)
-	s.broadcastFullRefreshLocked(merged, ver)
-	s.broadcastMu.Unlock()
-	return nil
 }
 
 // -----------------------------------------------------------------------------

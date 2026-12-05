@@ -22,7 +22,6 @@ import (
 	"testing"
 
 	"github.com/Bastien-Antigravity/config-server/src/core"
-	"github.com/Bastien-Antigravity/config-server/src/server"
 	"github.com/Bastien-Antigravity/config-server/src/store"
 
 	"github.com/Bastien-Antigravity/universal-logger/src/interfaces"
@@ -269,7 +268,7 @@ func TestGRPCService_StartStopLifecycleRace(t *testing.T) {
 		server:   grpc.NewServer(),
 		listener: ln,
 		logger:   &mockLogger{},
-		srv:      server.NewServer(nil, &mockLogger{}, store.NewStore(), nil),
+		ctrl:     &mockConfigController{},
 	}
 
 	if err := grpcSvc.Start(); err != nil {

@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/Bastien-Antigravity/config-server/src/helpers"
 	"github.com/Bastien-Antigravity/config-server/src/store"
 
 	config "github.com/Bastien-Antigravity/distributed-config/src/schemas"
@@ -86,7 +85,7 @@ func ProcessRequestWithVersion(data []byte, s *store.Store, broadcast func(confi
 
 		expectedVer := req.Version
 		committedSnap, committedVer, err := s.UpdateAtomicWithVersion(expectedVer, func(current store.ConfigMap) (store.ConfigMap, error) {
-			return helpers.ApplyUpdates(current, updates), nil
+			return ApplyUpdates(current, updates), nil
 		})
 
 		if err == nil {

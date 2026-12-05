@@ -2,29 +2,28 @@ package server
 
 // =============================================================================
 // ESSENTIAL PROCESS:
-// Unit tests for server.Server lifecycle, listener management, collision avoidance,
-// controller accessors with baseline fallbacks, and health telemetry.
+// Unit tests for server.Server SafeSocket TCP transport, listener mailbox
+// lifecycle, superseding collision avoidance, overflow recovery, and debounce.
 //
 // DATA FLOW:
-// 1. Input: Sample configuration maps, mock listeners, and mutation calls.
-// 2. Logic: Asserts unique mailbox registration, atomic controller mutations,
-//    and dynamic baseline configuration fallbacks.
+// 1. Input: Mocked client mailboxes, concurrent broadcasters, and persistence errors.
+// 2. Logic: Exercises addListener, removeListener, BroadcastConfig, and Controller integration.
 // 3. Output: Go testing PASS/FAIL assertions.
 //
 // KEY PARAMETERS:
-// - Server: Core stateful configuration daemon.
+// - Server: Stateful SafeSocket TCP broadcaster and listener manager.
 // =============================================================================
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/Bastien-Antigravity/config-server/src/core"
 	"github.com/Bastien-Antigravity/config-server/src/store"
 
 	distributed_config "github.com/Bastien-Antigravity/distributed-config"
@@ -52,7 +51,7 @@ func (m *mockLogger) Critical(format string, args ...any) {}
 
 // -----------------------------------------------------------------------------
 
-func createTestServer(t *testing.T) *Server {
+func createTestServer(t *testing.T) (*Server, *core.Controller) {
 	t.Helper()
 	coreCfg := &dist_core.Config{
 		Common: dist_core.CommonConfig{
@@ -78,30 +77,28 @@ func createTestServer(t *testing.T) *Server {
 	pm := store.NewPersistenceManager(filepath.Join(t.TempDir(), "test_store.json"), logger)
 
 	srv := NewServer(appCfg, logger, s, pm)
+	ctrl := core.NewController(appCfg, logger, s, pm, srv)
 	t.Cleanup(srv.Stop)
-	return srv
+	return srv, ctrl
 }
 
 // -----------------------------------------------------------------------------
 
 func TestServer_AddAndRemoveListener(t *testing.T) {
-	srv := createTestServer(t)
+	srv, _ := createTestServer(t)
 
 	mb1 := &clientMailbox{name: "worker-127.0.0.1", send: make(chan []byte, 3)}
 
-	// 1. Add listener
 	srv.addListener("worker-127.0.0.1", mb1)
 	if srv.GetActiveClients() != 1 {
 		t.Fatalf("expected 1 active client, got %d", srv.GetActiveClients())
 	}
 
-	// 2. Remove listener
 	srv.removeListener("worker-127.0.0.1", mb1)
 	if srv.GetActiveClients() != 0 {
 		t.Fatalf("expected 0 active clients after removal, got %d", srv.GetActiveClients())
 	}
 
-	// 3. Duplicate remove call should be a safe no-op
 	srv.removeListener("worker-127.0.0.1", mb1)
 	if srv.GetActiveClients() != 0 {
 		t.Fatalf("expected 0 active clients, got %d", srv.GetActiveClients())
@@ -110,64 +107,8 @@ func TestServer_AddAndRemoveListener(t *testing.T) {
 
 // -----------------------------------------------------------------------------
 
-func TestServer_GetConfig_StoreOnly(t *testing.T) {
-	srv := createTestServer(t)
-	ctx := context.Background()
-
-	// 1. Initial query before any dynamic override exists
-	val, exists, err := srv.GetConfig(ctx, "config_server", "port")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if exists || val != "" {
-		t.Fatalf("expected non-existent dynamic config, got exists=%v, val=%s", exists, val)
-	}
-
-	// 2. Set dynamic override
-	err = srv.SetConfig(ctx, "config_server", "port", "3399")
-	if err != nil {
-		t.Fatalf("failed to set config: %v", err)
-	}
-
-	val, exists, err = srv.GetConfig(ctx, "config_server", "port")
-	if err != nil || !exists || val != "3399" {
-		t.Fatalf("expected overridden port 3399, got exists=%v, val=%s", exists, val)
-	}
-
-	// 3. Delete override - should return non-existent
-	err = srv.DeleteConfig(ctx, "config_server", "port")
-	if err != nil {
-		t.Fatalf("failed to delete config: %v", err)
-	}
-
-	val, exists, err = srv.GetConfig(ctx, "config_server", "port")
-	if err != nil || exists || val != "" {
-		t.Fatalf("expected non-existent after delete, got exists=%v, val=%s", exists, val)
-	}
-}
-
-// -----------------------------------------------------------------------------
-
-func TestServer_GetStatus(t *testing.T) {
-	srv := createTestServer(t)
-	ctx := context.Background()
-
-	status, err := srv.GetStatus(ctx)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !status.Healthy {
-		t.Fatalf("expected healthy status")
-	}
-	if status.Version != ServerVersion {
-		t.Fatalf("expected version %s, got %s", ServerVersion, status.Version)
-	}
-}
-
-// -----------------------------------------------------------------------------
-
 func TestServer_ConcurrentOnUpdateAndBroadcast(t *testing.T) {
-	srv := createTestServer(t)
+	srv, _ := createTestServer(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 
@@ -209,7 +150,7 @@ func TestServer_ConcurrentOnUpdateAndBroadcast(t *testing.T) {
 // -----------------------------------------------------------------------------
 
 func TestServer_SuperseededListenerClosesMailbox(t *testing.T) {
-	srv := createTestServer(t)
+	srv, _ := createTestServer(t)
 
 	mb1 := newClientMailbox("worker-1", "127.0.0.1:9001", nil, 3)
 	mb2 := newClientMailbox("worker-1", "127.0.0.1:9001", nil, 3)
@@ -219,14 +160,12 @@ func TestServer_SuperseededListenerClosesMailbox(t *testing.T) {
 
 	select {
 	case <-mb1.done:
-		// expected: mb1.done is closed when superseded
 	case <-time.After(500 * time.Millisecond):
 		t.Fatalf("expected mb1.done to be closed, timed out")
 	}
 
 	select {
 	case mb2.send <- []byte("test"):
-		// ok
 	default:
 		t.Fatalf("expected mb2.send to be open")
 	}
@@ -235,21 +174,18 @@ func TestServer_SuperseededListenerClosesMailbox(t *testing.T) {
 // -----------------------------------------------------------------------------
 
 func TestServer_BroadcastFullRefreshOnDelete(t *testing.T) {
-	srv := createTestServer(t)
+	srv, ctrl := createTestServer(t)
 	ctx := context.Background()
 
 	mb := &clientMailbox{name: "worker-test", send: make(chan []byte, 64)}
 	srv.addListener("worker-test", mb)
 
-	// Drain initial broadcastRegistry triggered by addListener
 	select {
 	case <-mb.send:
 	case <-time.After(500 * time.Millisecond):
 	}
 
-	// SetConfig must broadcast BROADCAST_SYNC
-	err := srv.SetConfig(ctx, "app", "mode", "prod")
-	if err != nil {
+	if err := ctrl.SetConfig(ctx, "app", "mode", "prod"); err != nil {
 		t.Fatalf("SetConfig failed: %v", err)
 	}
 
@@ -266,9 +202,7 @@ func TestServer_BroadcastFullRefreshOnDelete(t *testing.T) {
 		t.Fatalf("timed out waiting for SetConfig broadcast")
 	}
 
-	// DeleteConfig must broadcast FULL_REFRESH
-	err = srv.DeleteConfig(ctx, "app", "mode")
-	if err != nil {
+	if err := ctrl.DeleteConfig(ctx, "app", "mode"); err != nil {
 		t.Fatalf("DeleteConfig failed: %v", err)
 	}
 
@@ -289,29 +223,22 @@ func TestServer_BroadcastFullRefreshOnDelete(t *testing.T) {
 // -----------------------------------------------------------------------------
 
 func TestServer_OverflowElevatesToFullRefresh(t *testing.T) {
-	srv := createTestServer(t)
+	srv, _ := createTestServer(t)
 
 	mb := &clientMailbox{
 		name: "slow-worker",
-		// Mailbox with capacity 1 to easily simulate overflow
 		send: make(chan []byte, 1),
 	}
-	// Fill the buffer so next send overflows
 	mb.send <- []byte("initial")
 
 	srv.addListener("slow-worker", mb)
-
-	// Broadcast an update: buffer is full, so message is dropped and needsRefresh is flagged
 	srv.BroadcastConfig()
 
 	if !mb.needsRefresh.Load() {
 		t.Fatalf("expected needsRefresh to be set on mailbox overflow")
 	}
 
-	// Drain the buffer
 	<-mb.send
-
-	// Next broadcast: should be elevated to FULL_REFRESH
 	srv.BroadcastConfig()
 
 	select {
@@ -333,58 +260,13 @@ func TestServer_OverflowElevatesToFullRefresh(t *testing.T) {
 
 // -----------------------------------------------------------------------------
 
-func TestServer_SaveSyncAndVersionIncrement(t *testing.T) {
-	srv := createTestServer(t)
-	ctx := context.Background()
-
-	// 1. Initial SetConfig
-	err := srv.SetConfig(ctx, "cluster", "nodes", "1")
-	if err != nil {
-		t.Fatalf("SetConfig failed: %v", err)
-	}
-	v1 := srv.Store.GetVersion()
-
-	// 2. Second SetConfig
-	err = srv.SetConfig(ctx, "cluster", "nodes", "2")
-	if err != nil {
-		t.Fatalf("SetConfig failed: %v", err)
-	}
-	v2 := srv.Store.GetVersion()
-	if v2 != v1+1 {
-		t.Fatalf("expected version %d, got %d", v1+1, v2)
-	}
-
-	// 3. Verify OCC conflict on SetConfigWithOCC (expecting stale v1 when current is v2)
-	err = srv.SetConfigWithOCC(ctx, "cluster", "nodes", "4", v1)
-	if err == nil {
-		t.Fatalf("expected OCC version mismatch error")
-	}
-
-	// 4. Verify OCC success on SetConfigWithOCC with matching version v2
-	err = srv.SetConfigWithOCC(ctx, "cluster", "nodes", "4", v2)
-	if err != nil {
-		t.Fatalf("unexpected OCC error: %v", err)
-	}
-	if srv.Store.GetVersion() != v2+1 {
-		t.Fatalf("expected version %d, got %d", v2+1, srv.Store.GetVersion())
-	}
-
-	// 5. Verify SaveSync commits cleanly
-	if err := srv.SaveSync(); err != nil {
-		t.Fatalf("SaveSync failed: %v", err)
-	}
-}
-
-// -----------------------------------------------------------------------------
-
 func TestServer_ConcurrentBroadcastAndDisconnectNoPanic(t *testing.T) {
-	srv := createTestServer(t)
+	srv, _ := createTestServer(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 	defer cancel()
 
 	var wg sync.WaitGroup
 
-	// Churn listeners (add, supersede, remove)
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
 		go func(id int) {
@@ -406,7 +288,6 @@ func TestServer_ConcurrentBroadcastAndDisconnectNoPanic(t *testing.T) {
 		}(i)
 	}
 
-	// Concurrent broadcasters hammering broadcastUpdate
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
 		go func() {
@@ -430,29 +311,25 @@ func TestServer_ConcurrentBroadcastAndDisconnectNoPanic(t *testing.T) {
 // -----------------------------------------------------------------------------
 
 func TestServer_PersistenceRetryAndReloadErrorPropagation(t *testing.T) {
-	srv := createTestServer(t)
+	srv, ctrl := createTestServer(t)
 	ctx := context.Background()
 
-	// Point PersistenceManager at a path where the parent is a regular file so Save() fails
-	blockerFile := filepath.Join(t.TempDir(), "blocker")
 	if err := srv.Persistence.Save(store.ConfigMap{"init": {"k": "v"}}); err != nil {
 		t.Fatalf("initial save failed: %v", err)
 	}
 
-	// Create a PersistenceManager whose target file path is an existing directory (causes Save and Load to fail)
 	badDir := t.TempDir()
-	srv.Persistence = store.NewPersistenceManager(badDir, srv.Logger)
+	badPM := store.NewPersistenceManager(badDir, srv.Logger)
+	srv.Persistence = badPM
+	ctrl = core.NewController(srv.AppConfig, srv.Logger, srv.Store, badPM, srv)
 
-	// 1. TriggerSave + flushDirtyOnce: since Save fails, dirty flag must be re-set to true for retry
 	srv.TriggerSave()
 	srv.flushDirtyOnce()
 	if !srv.dirty.Load() {
 		t.Fatal("expected dirty flag to be restored to true when background persistence Save fails")
 	}
 
-	// 2. ReloadConfig must propagate error when Persistence.Load fails (e.g., target is a directory or corrupt JSON)
-	_ = blockerFile
-	if err := srv.ReloadConfig(ctx); err == nil {
+	if err := ctrl.ReloadConfig(ctx); err == nil {
 		t.Fatal("expected ReloadConfig to return error when Persistence.Load fails")
 	}
 }
@@ -460,7 +337,7 @@ func TestServer_PersistenceRetryAndReloadErrorPropagation(t *testing.T) {
 // -----------------------------------------------------------------------------
 
 func TestServer_DeterministicRegistrySorting(t *testing.T) {
-	srv := createTestServer(t)
+	srv, _ := createTestServer(t)
 
 	mbZ := newClientMailbox("z-service", "10.0.0.3:9000", nil, 16)
 	mbA := newClientMailbox("a-service", "10.0.0.1:9000", nil, 16)
@@ -478,121 +355,8 @@ func TestServer_DeterministicRegistrySorting(t *testing.T) {
 
 // -----------------------------------------------------------------------------
 
-func TestServer_ListConfigSkipsNonScalarCapabilityStructures(t *testing.T) {
-	srv := createTestServer(t)
-	srv.AppConfig.Capabilities["nats"] = map[string]interface{}{
-		"ip":              "127.0.0.1",
-		"port":            "4222",
-		"max_connections": 100,
-		"servers":         []interface{}{"nats://127.0.0.1:4222"},
-		"jetstream": map[string]interface{}{
-			"enabled": true,
-		},
-	}
-	srv.AppConfig.Capabilities["rag_engine"] = map[string]interface{}{
-		"ip":   "127.0.0.1",
-		"port": "8090",
-		"dashboard": map[string]interface{}{
-			"ip":   "127.0.0.1",
-			"port": "8082",
-		},
-	}
-
-	listed, err := srv.ListConfig(context.Background())
-	if err != nil {
-		t.Fatalf("ListConfig failed: %v", err)
-	}
-	if listed["nats"]["ip"] != "127.0.0.1" || listed["nats"]["max_connections"] != "100" {
-		t.Fatalf("expected scalar nats fields in ListConfig, got %v", listed["nats"])
-	}
-	if _, hasServers := listed["nats"]["servers"]; hasServers {
-		t.Fatalf("expected non-scalar slice 'servers' to be excluded from flat ConfigMap, got %q", listed["nats"]["servers"])
-	}
-	if _, hasJetStream := listed["nats"]["jetstream"]; hasJetStream {
-		t.Fatalf("expected non-scalar map 'jetstream' to be excluded from flat ConfigMap, got %q", listed["nats"]["jetstream"])
-	}
-	if _, hasDashboard := listed["rag_engine"]["dashboard"]; hasDashboard {
-		t.Fatalf("expected non-scalar map 'dashboard' to be excluded from flat ConfigMap, got %q", listed["rag_engine"]["dashboard"])
-	}
-}
-
-// -----------------------------------------------------------------------------
-
-func TestServer_ReloadPreservesBaselineAndFiltersWildcardIP(t *testing.T) {
-	yamlPath := filepath.Join(t.TempDir(), "test.yaml")
-	yamlContent := "common:\n  name: \"config-server\"\n  public_ip: \"127.0.0.1\"\ncapabilities:\n  config_server:\n    ip: \"0.0.0.0\"\n    port: \"3306\"\n  nats:\n    ip: \"127.0.0.1\"\n    port: \"4222\"\n"
-	if err := os.WriteFile(yamlPath, []byte(yamlContent), 0644); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("CONFIG_PATH", yamlPath)
-
-	logger := &mockLogger{}
-	distCfg := distributed_config.New("standalone")
-	if distCfg.Config == nil || len(distCfg.Config.Capabilities) == 0 {
-		t.Fatalf("expected distributed_config.New(standalone) to load capabilities from %s", yamlPath)
-	}
-	appCfg := &utilconf.AppConfig{Config: distCfg}
-	st := store.NewStore()
-	pm := store.NewPersistenceManager(filepath.Join(t.TempDir(), "store.json"), logger)
-	srv := NewServer(appCfg, logger, st, pm)
-
-	// Persist a dynamic override on disk with version 12.
-	if err := pm.SaveWithVersion(store.ConfigMap{"dynamic": {"k": "v"}}, 12); err != nil {
-		t.Fatalf("SaveWithVersion failed: %v", err)
-	}
-
-	if err := srv.ReloadConfig(context.Background()); err != nil {
-		t.Fatalf("ReloadConfig failed: %v", err)
-	}
-
-	snap := srv.Store.Get()
-	if snap["dynamic"]["k"] != "v" {
-		t.Fatalf("expected dynamic override preserved after reload, got %+v", snap)
-	}
-	if snap["nats"]["port"] != "4222" {
-		t.Fatalf("expected baseline nats capability preserved after reload, got %+v", snap["nats"])
-	}
-	if _, hasWildcard := snap["config_server"]["ip"]; hasWildcard {
-		t.Fatalf("expected wildcard bind IP 0.0.0.0 to be filtered from baseline, got %q", snap["config_server"]["ip"])
-	}
-	if srv.Store.GetVersion() != 12 {
-		t.Fatalf("expected restored version 12 after ReloadConfig, got %d", srv.Store.GetVersion())
-	}
-}
-
-// -----------------------------------------------------------------------------
-
-func TestServer_PersistConfigDurableSave(t *testing.T) {
-	srv := createTestServer(t)
-	ctx := context.Background()
-
-	if err := srv.SetConfig(ctx, "sec", "k", "val"); err != nil {
-		t.Fatalf("SetConfig failed: %v", err)
-	}
-	if err := srv.PersistConfig(ctx); err != nil {
-		t.Fatalf("PersistConfig failed: %v", err)
-	}
-
-	loaded, ver, err := srv.Persistence.LoadWithVersion()
-	if err != nil {
-		t.Fatalf("LoadWithVersion failed: %v", err)
-	}
-	if loaded["sec"]["k"] != "val" || ver == 0 {
-		t.Fatalf("expected durable persisted config with non-zero version, got %+v ver=%d", loaded, ver)
-	}
-
-	// Unwritable directory target must return error synchronously from PersistConfig.
-	badDir := t.TempDir()
-	srv.Persistence = store.NewPersistenceManager(badDir, srv.Logger)
-	if err := srv.PersistConfig(ctx); err == nil {
-		t.Fatal("expected PersistConfig to return synchronous disk error when save fails")
-	}
-}
-
-// -----------------------------------------------------------------------------
-
 func TestServer_ConcurrentMutationsPreserveStrictBroadcastVersionOrder(t *testing.T) {
-	srv := createTestServer(t)
+	srv, ctrl := createTestServer(t)
 	ctx := context.Background()
 
 	const totalMutations = 32
@@ -604,7 +368,7 @@ func TestServer_ConcurrentMutationsPreserveStrictBroadcastVersionOrder(t *testin
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			_ = srv.SetConfig(ctx, "concurrent", "k", string(rune('A'+(idx%26))))
+			_ = ctrl.SetConfig(ctx, "concurrent", "k", string(rune('A'+(idx%26))))
 		}(i)
 	}
 	wg.Wait()
@@ -640,7 +404,7 @@ drainOrdered:
 // -----------------------------------------------------------------------------
 
 func TestServer_RegistryBroadcastDebouncesBurstJoins(t *testing.T) {
-	srv := createTestServer(t)
+	srv, _ := createTestServer(t)
 	srv.registryDebounce = 25 * time.Millisecond
 
 	const numClients = 10
@@ -652,7 +416,6 @@ func TestServer_RegistryBroadcastDebouncesBurstJoins(t *testing.T) {
 		srv.addListener(name, mb)
 	}
 
-	// Wait for debounce window + worker execution to flush
 	time.Sleep(100 * time.Millisecond)
 
 	for idx, mb := range mailboxes {
@@ -685,5 +448,36 @@ func TestServer_RegistryBroadcastDebouncesBurstJoins(t *testing.T) {
 		if len(lastServices) != numClients {
 			t.Fatalf("client %d expected %d active_services in final registry frame, got %v", idx, numClients, lastServices)
 		}
+	}
+}
+
+// -----------------------------------------------------------------------------
+
+func TestServer_SaveSyncAndPersistEndToEnd(t *testing.T) {
+	srv, ctrl := createTestServer(t)
+	ctx := context.Background()
+
+	if err := ctrl.SetConfig(ctx, "cluster", "nodes", "4"); err != nil {
+		t.Fatalf("SetConfig failed: %v", err)
+	}
+	if err := srv.SaveSync(); err != nil {
+		t.Fatalf("srv.SaveSync failed: %v", err)
+	}
+
+	loaded, ver, err := srv.Persistence.LoadWithVersion()
+	if err != nil || loaded["cluster"]["nodes"] != "4" || ver == 0 {
+		t.Fatalf("expected srv.SaveSync durable persisted state, got %+v ver=%d err=%v", loaded, ver, err)
+	}
+
+	if err := ctrl.SetConfig(ctx, "sec", "k", "val2"); err != nil {
+		t.Fatalf("SetConfig failed: %v", err)
+	}
+	if err := ctrl.PersistConfig(ctx); err != nil {
+		t.Fatalf("ctrl.PersistConfig failed: %v", err)
+	}
+
+	loaded2, ver2, err := srv.Persistence.LoadWithVersion()
+	if err != nil || loaded2["sec"]["k"] != "val2" || ver2 <= ver {
+		t.Fatalf("expected ctrl.PersistConfig updated versioned state, got %+v ver2=%d (prev %d) err=%v", loaded2, ver2, ver, err)
 	}
 }

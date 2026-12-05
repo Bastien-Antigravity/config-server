@@ -3,13 +3,12 @@ package main
 // =============================================================================
 // ESSENTIAL PROCESS:
 // Boots and initializes the config-server microservice, establishing
-// dynamic capabilities discovery and REST management ports.
+// dynamic capabilities discovery, core controller wiring, and protocol servers.
 //
 // DATA FLOW:
 // 1. Input: Loads configuration using the layered microservice-toolbox loader.
-// 2. Logic: Starts core synchronization loops, launches REST interface, and
-//    auto-registers config-server OpenMFE with web-interface.
-// 3. Output: Runs the server listening for dynamic configurations.
+// 2. Logic: Instantiates Store, TCP Server, Core Controller, gRPC, REST, and Tele-Remote.
+// 3. Output: Runs config-server listeners under unified LifecycleManager supervision.
 //
 // KEY PARAMETERS:
 // - config_server: Capabilities section representing the server's ports.
@@ -22,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/Bastien-Antigravity/config-server/src/core"
 	"github.com/Bastien-Antigravity/config-server/src/grpc_control"
 	"github.com/Bastien-Antigravity/config-server/src/rest"
 	"github.com/Bastien-Antigravity/config-server/src/server"
@@ -37,7 +37,6 @@ import (
 // -----------------------------------------------------------------------------
 
 func main() {
-	// 1. Initialize Service via Unified Ecosystem Bootstrapper
 	appConfig, appLogger := toolbox_bootstrap.BootstrapService("config-server", "store")
 	if appConfig == nil {
 		panic("config-server: bootstrap failed to produce non-nil appConfig")
@@ -54,13 +53,11 @@ func main() {
 	}
 	appLogger.Info("Starting Config Server on %s...", addr)
 
-	// 3. Initialize Persistence and Store
 	baseDir := toolbox_utils.GetBaseDir()
 	storePath := "config_store.json"
 	if baseDir != "" {
 		storePath = filepath.Join(baseDir, "config_store.json")
 	}
-
 	if customPath := appConfig.Args.Extra["store"]; customPath != "" {
 		storePath = customPath
 		appLogger.Info("Using custom persistence store: %s", storePath)
@@ -76,30 +73,26 @@ func main() {
 	configStore := store.NewStore()
 	configStore.ReplaceWithVersion(initialConfig, persistedVer)
 
-	// 4. Initialize Protocol Server & seed authoritative baseline capabilities into Store
 	srv := server.NewServer(appConfig, appLogger, configStore, pm)
-	if mergedBaseline, listErr := srv.ListConfig(context.Background()); listErr == nil && len(mergedBaseline) > 0 {
+	ctrl := core.NewController(appConfig, appLogger, configStore, pm, srv)
+	if mergedBaseline, listErr := ctrl.ListConfig(context.Background()); listErr == nil && len(mergedBaseline) > 0 {
 		configStore.ReplaceWithVersion(mergedBaseline, persistedVer)
 	}
 
-	// 5. Initialize Management Interfaces (gRPC & REST)
-	grpcSrv, err := grpc_control.NewGRPCService(srv, appLogger)
+	grpcSrv, err := grpc_control.NewGRPCService(appConfig, ctrl, appLogger)
 	if err != nil {
 		appLogger.Error("Failed to initialize gRPC management service: %v", err)
-	} else {
-		if err := grpcSrv.Start(); err != nil {
-			appLogger.Error("Failed to start gRPC management service: %v", err)
-		}
+	} else if err := grpcSrv.Start(); err != nil {
+		appLogger.Error("Failed to start gRPC management service: %v", err)
 	}
 
-	// Resolve REST address and Web Interface address dynamically from capabilities config
 	restAddr, err := appConfig.GetRESTAddr("config_server")
 	if err != nil {
 		appLogger.Critical("Failed to resolve REST address for config_server: %v", err)
 		os.Exit(1)
 	}
 
-	restHandler := rest.NewRESTHandler(srv, appLogger)
+	restHandler := rest.NewRESTHandler(ctrl, appLogger)
 	restHandler.SetAppConfig(appConfig)
 	go func() {
 		if err := restHandler.StartServer(restAddr); err != nil {
@@ -107,10 +100,8 @@ func main() {
 		}
 	}()
 
-	// 5. Initialize Lifecycle Manager
 	lm := toolbox_lifecycle.NewManagerWithLogger(appLogger)
 
-	// 6. Register config-server specification with web-interface dynamically (linked to lifecycle)
 	_ = toolbox_spec.PublishWithLifecycle(appConfig, appLogger, lm, "config_server", toolbox_spec.ServiceSpec{
 		Name:        "Config Server",
 		Tag:         "config-server-mfe",
@@ -127,19 +118,16 @@ func main() {
 		Contracts:   rest.BuildExchangeContracts(appConfig, nil),
 	})
 
-	// 7. Start Main Protocol Server
 	go func() {
 		if err := srv.Start(); err != nil {
 			appLogger.Critical("Server failed: %v", err)
 		}
 	}()
 
-	// 8. Initialize Tele-Remote Client (via Telegram component)
-	telegram.SetupTelegram(appConfig, srv, appLogger, func(cb func()) {
+	telegram.SetupTelegram(appConfig, ctrl, appLogger, func(cb func()) {
 		srv.SetOnUpdate(cb)
 	}, lm)
 
-	// 9. Graceful Shutdown
 	lm.Register("StopServer", func() error {
 		srv.Stop()
 		if grpcSrv != nil {

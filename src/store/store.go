@@ -20,6 +20,8 @@ import (
 	"errors"
 	"sync"
 	"sync/atomic"
+
+	"github.com/Bastien-Antigravity/config-server/src/models"
 )
 
 // -----------------------------------------------------------------------------
@@ -29,8 +31,8 @@ var ErrVersionMismatch = errors.New("optimistic concurrency conflict: version mi
 
 // -----------------------------------------------------------------------------
 
-// ConfigMap represents the configuration data structure (Section -> Key -> Value)
-type ConfigMap map[string]map[string]string
+// ConfigMap represents the configuration data structure (Section -> Key -> Value).
+type ConfigMap = models.ConfigMap
 
 // -----------------------------------------------------------------------------
 
