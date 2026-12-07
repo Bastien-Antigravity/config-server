@@ -33,6 +33,7 @@ import (
 	utilconf "github.com/Bastien-Antigravity/microservice-toolbox/go/pkg/config"
 	factory "github.com/Bastien-Antigravity/safe-socket"
 	socket_interfaces "github.com/Bastien-Antigravity/safe-socket/src/interfaces"
+	socket_models "github.com/Bastien-Antigravity/safe-socket/src/models"
 	unilog_interfaces "github.com/Bastien-Antigravity/universal-logger/src/interfaces"
 
 	"google.golang.org/protobuf/proto"
@@ -144,9 +145,17 @@ func (s *Server) Start() error {
 		return fmt.Errorf("failed to resolve bind address for config_server: %w", err)
 	}
 
-	// Create a server socket using safe-socket hybrid profile defaults:
-	// "tcp-hello" negotiates peer identity and applies 10m local / 3m Docker idle deadlines.
-	serverSock, err := factory.CreateHybrid("tcp-hello", addr, "", "server", true)
+	// Create a dual-mode auto-hello server socket using safe-socket hybrid profile defaults:
+	// accepts same-machine tcp-hello and remote mTLS tls-hello on the same port.
+	sockCfg := socket_models.NewHybridSocketConfig("auto-hello", "server", "", socket_models.IsDockerRuntime())
+	localTLS := s.AppConfig.GetLocalTLSConfig("config_server")
+	sockCfg.CertFile = localTLS.CertFile
+	sockCfg.KeyFile = localTLS.KeyFile
+	sockCfg.CAFile = localTLS.CAFile
+	sockCfg.VerifyClient = localTLS.VerifyClient
+	sockCfg.TLSMode = s.AppConfig.GetLocalString("tls.mode")
+
+	serverSock, err := factory.CreateWithConfig("auto-hello:config-server", addr, sockCfg, "server", true)
 	if err != nil {
 		return err
 	}

@@ -19,12 +19,15 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 
 	"github.com/Bastien-Antigravity/config-server/src/interfaces"
 
 	toolbox_config "github.com/Bastien-Antigravity/microservice-toolbox/go/pkg/config"
+	toolbox_network "github.com/Bastien-Antigravity/microservice-toolbox/go/pkg/network"
 	unilog_interfaces "github.com/Bastien-Antigravity/universal-logger/src/interfaces"
 
 	"google.golang.org/grpc"
@@ -61,7 +64,28 @@ func NewGRPCService(appConfig *toolbox_config.AppConfig, ctrl interfaces.ConfigC
 		return nil, fmt.Errorf("failed to listen on %s: %w", addr, err)
 	}
 
+	bindHost, _, splitErr := net.SplitHostPort(addr)
+	if splitErr != nil {
+		bindHost = addr
+	}
+
+	localTLS := appConfig.GetLocalTLSConfig("config_server")
+	tlsMode := strings.TrimSpace(appConfig.GetLocalString("tls.mode"))
+	if tlsMode == "" {
+		tlsMode = strings.TrimSpace(os.Getenv("BASTIEN_TLS_MODE"))
+	}
+	dynCreds, credErr := toolbox_network.NewDynamicTransportCredentials(bindHost, toolbox_network.TLSPolicy{
+		Enabled:  hasProvisionedTLSKeypair(localTLS),
+		Mode:     tlsMode,
+		LocalTLS: localTLS,
+	})
+	if credErr != nil {
+		_ = listener.Close()
+		return nil, fmt.Errorf("failed to initialize gRPC dynamic TLS credentials: %w", credErr)
+	}
+
 	serverOptions := []grpc.ServerOption{
+		grpc.Creds(dynCreds),
 		grpc.MaxRecvMsgSize(10 * 1024 * 1024), // 10MB
 		grpc.MaxSendMsgSize(10 * 1024 * 1024), // 10MB
 	}
@@ -74,6 +98,19 @@ func NewGRPCService(appConfig *toolbox_config.AppConfig, ctrl interfaces.ConfigC
 		logger:   logger,
 		ctrl:     ctrl,
 	}, nil
+}
+
+// -----------------------------------------------------------------------------
+
+func hasProvisionedTLSKeypair(localTLS toolbox_config.LocalTLSConfig) bool {
+	certPath := strings.TrimSpace(localTLS.CertFile)
+	keyPath := strings.TrimSpace(localTLS.KeyFile)
+	if certPath == "" || keyPath == "" {
+		return false
+	}
+	certInfo, certErr := os.Stat(certPath)
+	keyInfo, keyErr := os.Stat(keyPath)
+	return certErr == nil && !certInfo.IsDir() && keyErr == nil && !keyInfo.IsDir()
 }
 
 // -----------------------------------------------------------------------------

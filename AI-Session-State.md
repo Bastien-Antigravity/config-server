@@ -20,3 +20,13 @@ Status: Active / Ready
 - Consolidated business orchestration into `src/core/` (`controller.go`, `controller_test.go`, `redactor.go`, `redactor_test.go`, `request_handler.go`), removing `src/helpers/` and `src/server/controller.go`.
 - Decoupled `src/grpc_control/` from `src/server/`, and split `src/rest/rest_handler.go` (601L) into `src/rest/server.go` and `src/rest/handlers.go`.
 - Verified: `go vet ./...`, `go test -race ./...`, `make build`, `GOWORK=off go build ./...`, `validate-compliance config-server --strict-imports --strict-lean` (`ALL CLEAR`).
+
+---
+
+## 2026-12-06 — Hybrid Distributed Security Phase 3 (`auto-hello` & gRPC Dynamic mTLS)
+- Switched `src/server/server.go` (`:3306`) from `"tcp-hello"` to dual-mode `"auto-hello:config-server"` populated from `AppConfig.GetLocalTLSConfig("config_server")`.
+- Wired `toolbox_network.NewDynamicTransportCredentials` onto `src/grpc_control/grpc_service.go` (`:3307`).
+- Verified `go test -race ./...` and `validate-compliance config-server --strict-imports --strict-lean` (`ALL CLEAR`, 0 removed tests).
+
+## 2026-12-07 — Native `auto` Mode Pre-Populated TLS Keypair Existence Check
+- Updated `src/grpc_control/grpc_service.go` (`hasProvisionedTLSKeypair`) so `DynamicTransportCredentials` sets `Enabled: true` only when pre-populated `local.config_server.tls` files actually exist on disk in `auto` mode (while `strict`/`remote_only` still fail fast), and rebuilt `bin/config-server`.
