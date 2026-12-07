@@ -30,3 +30,6 @@ Status: Active / Ready
 
 ## 2026-12-07 — Native `auto` Mode Pre-Populated TLS Keypair Existence Check
 - Updated `src/grpc_control/grpc_service.go` (`hasProvisionedTLSKeypair`) so `DynamicTransportCredentials` sets `Enabled: true` only when pre-populated `local.config_server.tls` files actually exist on disk in `auto` mode (while `strict`/`remote_only` still fail fast), and rebuilt `bin/config-server`.
+
+## 2026-12-07 — Dead-Code Pruning (`staticcheck U1000`)
+- Removed 4 unused unexported broadcast helpers (`broadcastConfigWithVersion`, `broadcastFullRefreshWithVersion`, `broadcastUpdate`, `broadcastUpdateWithVersion`) in `src/server/server.go` (superseded by `*Locked` methods).

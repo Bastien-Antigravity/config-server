@@ -226,12 +226,6 @@ func (s *Server) BroadcastConfig() {
 	s.broadcastConfigLocked(snap, ver)
 }
 
-func (s *Server) broadcastConfigWithVersion(snap store.ConfigMap, version uint64) {
-	s.broadcastMu.Lock()
-	defer s.broadcastMu.Unlock()
-	s.broadcastConfigLocked(snap, version)
-}
-
 func (s *Server) broadcastConfigLocked(snap store.ConfigMap, version uint64) {
 	s.Logger.Info("Broadcasting configuration update to all clients (version: %d)", version)
 	if cbPtr := s.onUpdate.Load(); cbPtr != nil && *cbPtr != nil {
@@ -252,12 +246,6 @@ func (s *Server) BroadcastFullRefresh() {
 	defer s.broadcastMu.Unlock()
 	snap, ver := s.Store.GetWithVersion()
 	s.broadcastFullRefreshLocked(snap, ver)
-}
-
-func (s *Server) broadcastFullRefreshWithVersion(snap store.ConfigMap, version uint64) {
-	s.broadcastMu.Lock()
-	defer s.broadcastMu.Unlock()
-	s.broadcastFullRefreshLocked(snap, version)
 }
 
 func (s *Server) broadcastFullRefreshLocked(snap store.ConfigMap, version uint64) {
@@ -496,18 +484,6 @@ func (s *Server) broadcastRegistry() {
 }
 
 // -----------------------------------------------------------------------------
-
-// broadcastUpdate sends configuration updates using the current store version.
-func (s *Server) broadcastUpdate(cmd schemas.ConfigMsg_Cmd, payload []byte) {
-	s.broadcastUpdateWithVersion(cmd, payload, s.Store.GetVersion())
-}
-
-// broadcastUpdateWithVersion serializes mailbox enqueueing across concurrent mutators.
-func (s *Server) broadcastUpdateWithVersion(cmd schemas.ConfigMsg_Cmd, payload []byte, version uint64) {
-	s.broadcastMu.Lock()
-	defer s.broadcastMu.Unlock()
-	s.broadcastUpdateLocked(cmd, payload, version)
-}
 
 func (s *Server) broadcastUpdateLocked(cmd schemas.ConfigMsg_Cmd, payload []byte, version uint64) {
 	ptr := s.listeners.Load()
