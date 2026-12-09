@@ -33,3 +33,6 @@ Status: Active / Ready
 
 ## 2026-12-07 — Dead-Code Pruning (`staticcheck U1000`)
 - Removed 4 unused unexported broadcast helpers (`broadcastConfigWithVersion`, `broadcastFullRefreshWithVersion`, `broadcastUpdate`, `broadcastUpdateWithVersion`) in `src/server/server.go` (superseded by `*Locked` methods).
+
+## 2026-12-09 — Reproducible Lockfile-Exact Docker Build
+- Refactored `Dockerfile` to drop floating `git clone -b develop` sibling clones, `ARG FLEET_SYNC_SHA`, and `go work init`, building directly from committed `go.mod`/`go.sum` with `ENV GOPRIVATE="github.com/Bastien-Antigravity/*" GOWORK=off`, `go mod download && go mod verify`, optional BuildKit `fleet_token` secret mount, and `CGO_ENABLED=0 GOOS=linux go build -trimpath`.
