@@ -1,6 +1,6 @@
 module github.com/Bastien-Antigravity/config-server
 
-go 1.25.4
+go 1.25.8
 
 require (
 	github.com/Bastien-Antigravity/distributed-config v0.0.2-0.20261209132406-c7a9c0412ccc
