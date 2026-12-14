@@ -25,7 +25,7 @@ tags:
                                 ▼
 ┌──────────────────────────────────────────────────────────────────┐
 │  src/server (Connection & Network Daemon)                        │
-│   ├── Socket Listener (safe-socket tcp-hello profile)            │
+│   ├── Socket Listener (safe-socket dual-mode auto-hello)       │
 │   ├── Dual-Loop Handler (Reader + Writer goroutines)             │
 │   └── Per-Client Non-Blocking Mailboxes (buffer: 64 messages)    │
 └───────────────────────────────┬──────────────────────────────────┘
@@ -33,7 +33,7 @@ tags:
                                 ▼
 ┌──────────────────────────────────────────────────────────────────┐
 │  src/core (Unified Business Logic)                               │
-│   ├── ProcessRequest (Protobuf ConfigMsg dispatcher)             │
+│   ├── ProcessRequestWithMeta (Protobuf ConfigMsg dispatcher)     │
 │   └── ConfigController Interface                                 │
 └───────┬───────────────────────┬──────────────────────────┬───────┘
         │                       │                          │
@@ -50,8 +50,8 @@ tags:
 ## 🧩 Subsystem Breakdown
 
 ### 1. SafeSocket Dual-Loop Connection Model
-- **Handshake Authentication**: Every TCP connection on port `3306` must immediately exchange identity metadata (`Name`, `Address`).
-- **Dedicated Lifecycle-Safe Mailbox Pattern**: Each client receives an isolated channel (`chan []byte, buffer: 64`) paired with a `done chan struct{}` closed via `sync.Once`. Broadcasts are serialized via `broadcastMu` and select on `<-mailbox.done` and `mailbox.send <- targetBytes` without ever closing `mailbox.send`, eliminating send-on-closed-channel races during concurrent disconnect churn. If a consumer transiently overflows its buffer, the server flags the mailbox and elevates the next delivery to `FULL_REFRESH`, gently recovering parity without dropping the connection.
+- **Dual-Mode Handshake Authentication**: Every TCP connection on port `3306` uses `safe-socket` `auto-hello` (same-machine `tcp-hello` or remote mTLS `tls-hello`) and exchanges identity metadata (`FromName`, `FromAddress`).
+- **Dedicated Lifecycle-Safe Mailbox Pattern & FIFO Ordering**: Each client receives an isolated channel (`chan []byte, buffer: 64`) paired with a `done chan struct{}` closed via `sync.Once`. `ProcessRequestWithMeta` and non-blocking direct-response enqueue execute atomically under `broadcastMu` so broadcasts and direct responses stay strictly FIFO ordered per client (`request_id` echoed on direct responses; `server_epoch` stamped on all frames). On broadcast saturation, the server flags `needsRefresh = true` to elevate the next broadcast to `FULL_REFRESH` without disconnecting; if the mailbox is full when enqueueing a direct response, the server closes the mailbox (`mailbox.Close()`) so the client reconnects cleanly via `GET_SYNC`.
 - **`sync.Once` Coordinated Teardown**: Either side of the connection (reader error or writer socket failure) triggers a single-execution teardown that cleanly closes the socket, stops goroutines, and unregisters the client from `s.listeners` without channel panics.
 
 ### 2. Management Interfaces (gRPC, REST, OpenMFE)
@@ -60,5 +60,5 @@ tags:
 - **Tele-Remote Integration**: Binds `MenuManager` to the `tele-remote` daemon over gRPC, mapping configuration sections into an interactive Telegram button tree.
 
 ### 3. Store & Persistence Layer
-- **Copy-On-Write (COW) with Path-Copying**: Uses `store.UpdateSection()` to clone only modified sections, structurally sharing untouched sections. Increments an atomic `uint64` version for sequence tracking.
-- **Debounced 1-Second Persistence**: In-memory updates acknowledge instantly; the background worker flushes dirty state every 1 second, with synchronous save (`SaveSync()`) reserved for shutdown.
+- **Copy-On-Write (COW) with Path-Copying**: `Store.Get()` is lock-free and zero-allocation; `Store.GetWithVersion()` acquires `mu` briefly for zero-allocation paired snapshot+version reads; `PUT_SYNC` validates unique `(IP, Port)` endpoints (`validateUniqueStoreEndpoints`) via `UpdateAtomicWithVersion`; `store.UpdateSection()` clones only modified sections while incrementing an atomic `uint64` version.
+- **In-Memory `ACK` & Debounced 1-Second Persistence**: `ACK` confirms an in-memory `Store` commit; the background worker flushes dirty state every 1 second asynchronously (`TriggerSave()`), while synchronous disk commits (`SaveSync()`) run on administrative `PersistConfig` and graceful shutdown.

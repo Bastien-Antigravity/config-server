@@ -3,10 +3,10 @@ microservice: config-server
 type: session-state
 status: active
 tags:
-  - '#service/config-server'
-  - '#type/session-state'
-  - '#state/active'
-  - '#zone/3-fleet'
+- '#service/config-server'
+- '#type/session-state'
+- '#state/active'
+- '#zone/3-fleet'
 ---
 
 # AI Session State: config-server
@@ -42,3 +42,13 @@ Status: Active / Ready
 - Kept `broadcastMu` held across `ProcessRequestWithMeta` through non-blocking per-client mailbox insertion in `src/server/connection.go` for strict FIFO broadcast/response ordering.
 - Seeded ecosystem `CommonConfig` keys (`brain_id`, `request_timeout_ms`, `tls_mode`, `log_level`, `wiretap_enabled`, `subject_prefix`) in `BuildBaselineConfig` (`src/core/controller.go`) and added server-side `validateUniqueStoreEndpoints` on `PUT_SYNC` rejecting colliding `IP:Port` updates without mutating memory or disk.
 - Added `src/server/protocol_contract_test.go` and `TestProcessRequest_RejectsDuplicateEndpointPutSync`; verified `go test -race ./...` PASS and `validate-compliance --strict-imports --strict-lean` (`ALL CLEAR`).
+
+
+---
+
+## 2026-12-14 (UTC) — Code-vs-Documentation Parity & Zero-Overclaim Alignment (Mission: `CODE-DOC-PARITY-2026-12-14`)
+- **Role**: `DocMaintainer` / `Sentinel` / `FleetCommander`
+- **Summary**: Audited all repository docs (`README.md`, `ARCHITECTURE.md`, `AGENTS.md`, `quick-overview/{Architecture-Overview,Features-Behavior,Testing-Playbook}.md`) against source code truth:
+  - Separated lock-free zero-alloc `Store.Get()` (`BenchmarkStore_Get`) from brief-mutex zero-alloc `Store.GetWithVersion()` (`BenchmarkStore_GetWithVersion`) and path-copying COW `Store.UpdateSection()` (`BenchmarkStore_UpdateSection`).
+  - Updated transport from `tcp-hello` to dual-mode `auto-hello` (`auto-hello:config-server`), fixed `GetGRPCListenAddr`, `Store` method names (`Replace`, `UpdateAtomicWithVersion`, etc.), `mu` / `listenersLock` field names, 64-slot mailbox sizing, `core.Controller` (`interfaces.ConfigController`) vs `server.Server` (`interfaces.PeerBroadcaster`), and `toolbox_spec.PublishWithLifecycle`.
+  - Explicitly documented `request_id` echo, `server_epoch`, `broadcastMu` FIFO ordering (broadcast `needsRefresh` vs direct-response full-buffer `mailbox.Close()`), `validateUniqueStoreEndpoints` on `PUT_SYNC`, and in-memory `ACK` vs 1-second debounced async persistence (`SaveSync` on `PersistConfig`/shutdown).

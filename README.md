@@ -20,8 +20,8 @@ Config Server is a lightweight, high-performance configuration management servic
 
 - **Dynamic Service Registry & Discovery**: Automatically maps incoming client nodes and their advertised listening addresses (`ServiceAddress`). Deterministically sorted address mappings (`service_addresses`) and active client names (`active_services`) are broadcast across the fleet via `BROADCAST_REGISTRY` to enable dynamic service-to-service routing without static configuration.
 - **Persistent Storage**: Backed by a human-readable JSON file (default: `config_store.json`) with debounced 1-second atomic writes, versioned envelope tracking (`__store_version__`), synchronous administrative commits (`PersistConfig`), automatic retry on transient disk failures, and strict error propagation on reload.
-- **Read-Fast Architecture**: Uses `atomic.Pointer[ConfigMap]` with a Copy-On-Write (COW) strategy for 100% lock-free, zero-allocation high-concurrency reads (`BenchmarkStore_Get`, `BenchmarkStore_GetWithVersion`, `BenchmarkStore_UpdateSection` in `src/store/store_test.go`), and `atomic.Pointer[map[string]*clientMailbox]` with lifecycle-safe `done` termination channels for race-free broadcasts.
-- **Reliable Transport**: Built on **[safe-socket](https://github.com/Bastien-Antigravity/safe-socket)** for robust, framed TCP communication with handshake (Identity) support.
+- **Read-Fast Architecture**: Uses `atomic.Pointer[ConfigMap]` with Copy-On-Write (COW) semantics: `Store.Get()` provides 100% lock-free, zero-allocation reads (`BenchmarkStore_Get`), `Store.GetWithVersion()` pairs the snapshot and monotonic version with zero allocations under a brief mutex (`BenchmarkStore_GetWithVersion`), and `Store.UpdateSection()` performs path-copying single-section COW updates (`BenchmarkStore_UpdateSection` in `src/store/store_test.go`). Listener fan-out uses `atomic.Pointer[map[string]*clientMailbox]` with lifecycle-safe `done` channels.
+- **Reliable Transport**: Built on **[safe-socket](https://github.com/Bastien-Antigravity/safe-socket)** using the dual-mode **`auto-hello`** (`auto-hello:config-server`) profile, accepting same-machine `tcp-hello` and remote mTLS `tls-hello` connections on port `3306` with identity handshakes.
 - **Generic Protobuf Messaging**: Uses the `ConfigMsg` schema from `distributed-config` for high-performance binary serialization.
 - **Standalone Mode**: Can run with local configuration or integrate into a distributed system.
  
@@ -79,16 +79,16 @@ Run the server using the compiled executable. Network capabilities (ports, IPs) 
 
 ## API Protocol
 
-The server communicates using the **Safe-Socket** `tcp-hello` profile:
+The server communicates using the **Safe-Socket** dual-mode **`auto-hello`** profile (`auto-hello:config-server`), accepting same-machine `tcp-hello` and remote mTLS `tls-hello` connections on port `3306`:
 
-1.  **Handshake**: Clients must perform a handshake sending their Identity (Name/Group) upon connection.
+1.  **Handshake**: Clients must perform a handshake sending their Identity (`FromName` / `FromAddress`) upon connection.
 2.  **Framing**: Handled natively via `ReadMessage()`.
-3.  **Payload**: The body is a serialized `ConfigMsg` Protocol Buffer message.
+3.  **Payload**: The body is a serialized `ConfigMsg` Protocol Buffer message carrying `Command`, `Payload`, `Version`, `request_id`, and `server_epoch`. Direct responses (`GET_SYNC`, `FULL_REFRESH`, `ACK`, `ERROR`) echo `request_id` and stamp `server_epoch`; server broadcasts (`BROADCAST_SYNC`, `FULL_REFRESH`, `BROADCAST_REGISTRY`) stamp `server_epoch` without a `request_id`.
 
 ### Supported Operations
 
-- **Get Config / Full Refresh**: Retrieve the current in-memory configuration (`GET_SYNC`, `FULL_REFRESH`).
-- **Update Config**: Update specific sections/keys with optional Optimistic Concurrency Control (`PUT_SYNC`, REST `POST /api/v1/config/set`, gRPC `SetConfig`). Triggers a serialized delta broadcast (`BROADCAST_SYNC`) and debounced persistence.
+- **Get Config / Full Refresh**: Retrieve the current in-memory configuration (`GET_SYNC`, `FULL_REFRESH`) stamped with `Version` and `server_epoch`.
+- **Update Config**: Update specific sections/keys with optional Optimistic Concurrency Control (`PUT_SYNC`, REST `POST /api/v1/config/set`, gRPC `SetConfig`). `PUT_SYNC` enforces server-side `(IP, Port)` uniqueness (`validateUniqueStoreEndpoints`), returning `ConfigMsg_ERROR` without mutating memory or disk on endpoint collisions. Returning **`ACK` confirms an in-memory `Store` commit**; disk persistence to `config_store.json` is triggered asynchronously via the debounced 1-second worker (`TriggerSave`), while administrative `PersistConfig` and graceful shutdown flush synchronously via `SaveSync()`.
 - **Delete Config**: Remove keys/sections atomically (`DELETE_SYNC`, `__DELETED__` sentinel, REST `POST /api/v1/config/delete`, gRPC `DeleteConfig`, OpenMFE & Telegram delete actions). Triggers an authoritative `FULL_REFRESH` broadcast.
 - **Service Registration**: Triggered seamlessly on socket handshake (`BROADCAST_REGISTRY`).
 
