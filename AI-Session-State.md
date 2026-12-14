@@ -36,3 +36,9 @@ Status: Active / Ready
 
 ## 2026-12-09 — Reproducible Lockfile-Exact Docker Build
 - Refactored `Dockerfile` to drop floating `git clone -b develop` sibling clones, `ARG FLEET_SYNC_SHA`, and `go work init`, building directly from committed `go.mod`/`go.sum` with `ENV GOPRIVATE="github.com/Bastien-Antigravity/*" GOWORK=off`, `go mod download && go mod verify`, optional BuildKit `fleet_token` secret mount, and `CGO_ENABLED=0 GOOS=linux go build -trimpath`.
+
+## 2026-12-14 — Protocol Correlation, FIFO Ordering & Server-Side Endpoint Collision Guard
+- Added `request_id` echoing and process-lifetime `server_epoch` stamping across all direct responses and broadcasts (`src/core/request_handler.go`, `src/server/server.go`).
+- Kept `broadcastMu` held across `ProcessRequestWithMeta` through non-blocking per-client mailbox insertion in `src/server/connection.go` for strict FIFO broadcast/response ordering.
+- Seeded ecosystem `CommonConfig` keys (`brain_id`, `request_timeout_ms`, `tls_mode`, `log_level`, `wiretap_enabled`, `subject_prefix`) in `BuildBaselineConfig` (`src/core/controller.go`) and added server-side `validateUniqueStoreEndpoints` on `PUT_SYNC` rejecting colliding `IP:Port` updates without mutating memory or disk.
+- Added `src/server/protocol_contract_test.go` and `TestProcessRequest_RejectsDuplicateEndpointPutSync`; verified `go test -race ./...` PASS and `validate-compliance --strict-imports --strict-lean` (`ALL CLEAR`).

@@ -53,17 +53,15 @@ func (m *mockLogger) Critical(format string, args ...any) {}
 
 func createTestServer(t *testing.T) (*Server, *core.Controller) {
 	t.Helper()
-	coreCfg := &dist_core.Config{
-		Common: dist_core.CommonConfig{
-			Name:     "common",
-			PublicIP: "127.0.0.1",
+	coreCfg := dist_core.NewConfigWithCapabilities(map[string]interface{}{
+		"config_server": map[string]interface{}{
+			"port": "3306",
+			"ip":   "127.0.0.1",
 		},
-		Capabilities: map[string]interface{}{
-			"config_server": map[string]interface{}{
-				"port": "3306",
-				"ip":   "127.0.0.1",
-			},
-		},
+	})
+	coreCfg.Common = dist_core.CommonConfig{
+		Name:     "common",
+		PublicIP: "127.0.0.1",
 	}
 	distCfg := &distributed_config.Config{
 		Config: coreCfg,

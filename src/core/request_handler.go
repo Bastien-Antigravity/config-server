@@ -20,13 +20,77 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
+	"strconv"
+	"strings"
 
 	"github.com/Bastien-Antigravity/config-server/src/store"
 
+	dist_core "github.com/Bastien-Antigravity/distributed-config/src/core"
 	config "github.com/Bastien-Antigravity/distributed-config/src/schemas"
 
 	"google.golang.org/protobuf/proto"
 )
+
+// -----------------------------------------------------------------------------
+
+type storeEndpointKey struct {
+	ip   string
+	port int
+}
+
+func validateUniqueStoreEndpoints(snap store.ConfigMap) error {
+	sections := make([]string, 0, len(snap))
+	for sec := range snap {
+		if sec == "common" || sec == "shared" || sec == "local" || sec == "capabilities" {
+			continue
+		}
+		sections = append(sections, sec)
+	}
+	sort.Strings(sections)
+
+	seen := make(map[storeEndpointKey]string)
+	check := func(host, portStr, desc string) error {
+		host = strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]"))
+		if host == "localhost" {
+			host = "127.0.0.1"
+		}
+		port, err := strconv.Atoi(strings.TrimSpace(portStr))
+		if host == "" || err != nil || port <= 0 {
+			return nil
+		}
+		for existing, existingDesc := range seen {
+			if existing.port == port && (host == existing.ip || dist_core.IsWildcardBindIP(host) || dist_core.IsWildcardBindIP(existing.ip)) {
+				return fmt.Errorf("duplicate endpoint detected: %s:%d for %s conflicts with %s:%d for %s", host, port, desc, existing.ip, existing.port, existingDesc)
+			}
+		}
+		seen[storeEndpointKey{ip: host, port: port}] = desc
+		return nil
+	}
+
+	for _, sec := range sections {
+		kv := snap[sec]
+		baseIP := kv["ip"]
+		if err := check(baseIP, kv["port"], sec+" (TCP)"); err != nil {
+			return err
+		}
+		grpcIP := kv["grpc_ip"]
+		if grpcIP == "" {
+			grpcIP = baseIP
+		}
+		if err := check(grpcIP, kv["grpc_port"], sec+" (gRPC)"); err != nil {
+			return err
+		}
+		restIP := kv["rest_ip"]
+		if restIP == "" {
+			restIP = baseIP
+		}
+		if err := check(restIP, kv["rest_port"], sec+" (REST)"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // -----------------------------------------------------------------------------
 
@@ -47,12 +111,24 @@ func ProcessRequest(data []byte, s *store.Store, broadcast func(config.ConfigMsg
 // ProcessRequestWithVersion handles incoming configuration requests atomically,
 // stamping response and broadcast frames with the exact committed store version.
 func ProcessRequestWithVersion(data []byte, s *store.Store, broadcast func(config.ConfigMsg_Cmd, []byte, uint64), triggerSave func()) (*config.ConfigMsg, error) {
+	return ProcessRequestWithMeta(data, s, "", broadcast, triggerSave)
+}
+
+// -----------------------------------------------------------------------------
+
+// ProcessRequestWithMeta handles incoming configuration requests atomically, echoing
+// request_id and stamping server_epoch and committed store version on direct responses.
+// Note: ACK confirms in-memory store acceptance; persistence is triggered asynchronously.
+func ProcessRequestWithMeta(data []byte, s *store.Store, serverEpoch string, broadcast func(config.ConfigMsg_Cmd, []byte, uint64), triggerSave func()) (*config.ConfigMsg, error) {
 	req := &config.ConfigMsg{}
 	if err := proto.Unmarshal(data, req); err != nil {
 		return nil, fmt.Errorf("protobuf unmarshal error: %w", err)
 	}
 
-	resp := &config.ConfigMsg{}
+	resp := &config.ConfigMsg{
+		RequestId:   req.RequestId,
+		ServerEpoch: serverEpoch,
+	}
 
 	switch req.Command {
 	case config.ConfigMsg_GET_SYNC, config.ConfigMsg_FULL_REFRESH:
@@ -85,7 +161,11 @@ func ProcessRequestWithVersion(data []byte, s *store.Store, broadcast func(confi
 
 		expectedVer := req.Version
 		committedSnap, committedVer, err := s.UpdateAtomicWithVersion(expectedVer, func(current store.ConfigMap) (store.ConfigMap, error) {
-			return ApplyUpdates(current, updates), nil
+			next := ApplyUpdates(current, updates)
+			if valErr := validateUniqueStoreEndpoints(next); valErr != nil {
+				return nil, valErr
+			}
+			return next, nil
 		})
 
 		if err == nil {
@@ -110,7 +190,7 @@ func ProcessRequestWithVersion(data []byte, s *store.Store, broadcast func(confi
 			resp.Payload = []byte("version mismatch conflict")
 		} else {
 			resp.Command = config.ConfigMsg_ERROR
-			resp.Payload = []byte("atomic update failed")
+			resp.Payload = []byte(err.Error())
 		}
 
 	case config.ConfigMsg_DELETE_SYNC:

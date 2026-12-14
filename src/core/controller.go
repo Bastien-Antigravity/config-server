@@ -200,17 +200,22 @@ func (c *Controller) BuildBaselineConfig(overlay models.ConfigMap) models.Config
 	}
 	commonSec := merged["common"]
 	setIfEmpty(commonSec, "name", c.appConfig.Common.Name)
-	setIfEmpty(commonSec, "common_file_path", c.appConfig.Common.CommonFilePath)
+	setIfEmpty(commonSec, "brain_id", c.appConfig.Common.BrainID)
 	setIfEmpty(commonSec, "public_key", c.appConfig.Common.PublicKey)
 	setIfEmpty(commonSec, "public_ip", c.appConfig.Common.PublicIP)
 	setIfEmpty(commonSec, "retry_base_ms", c.appConfig.Common.RetryBaseMS)
 	setIfEmpty(commonSec, "retry_max_sec", c.appConfig.Common.RetryMaxSec)
+	setIfEmpty(commonSec, "request_timeout_ms", c.appConfig.Common.RequestTimeoutMS)
+	setIfEmpty(commonSec, "tls_mode", c.appConfig.Common.TLSMode)
+	setIfEmpty(commonSec, "log_level", c.appConfig.Common.LogLevel)
+	setIfEmpty(commonSec, "wiretap_enabled", c.appConfig.Common.WiretapEnabled)
+	setIfEmpty(commonSec, "subject_prefix", c.appConfig.Common.SubjectPrefix)
 
 	if len(commonSec) == 0 {
 		delete(merged, "common")
 	}
 
-	for capName, capVal := range c.appConfig.Capabilities {
+	for capName, capVal := range c.appConfig.CapabilitiesSnapshot() {
 		if capMap, ok := capVal.(map[string]any); ok {
 			if _, ok := merged[capName]; !ok {
 				merged[capName] = make(map[string]string)

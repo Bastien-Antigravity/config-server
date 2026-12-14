@@ -92,8 +92,8 @@ func (h *RESTHandler) refreshSecurityFromAppConfig(cfg *toolbox_config.AppConfig
 			rawToken = strings.TrimSpace(tok)
 		}
 	}
-	if rawToken == "" && cfg.Config != nil && cfg.Config.Capabilities != nil {
-		if capMap, ok := cfg.Config.Capabilities["config_server"].(map[string]interface{}); ok {
+	if rawToken == "" && cfg.Config != nil {
+		if capMap, ok := cfg.Config.LookupCapabilityMap("config_server"); ok {
 			if tok, ok := capMap["api_token"].(string); ok {
 				rawToken = strings.TrimSpace(tok)
 			}
@@ -124,8 +124,8 @@ func (h *RESTHandler) refreshSecurityFromAppConfig(cfg *toolbox_config.AppConfig
 			}
 		}
 	}
-	if cfg.Config != nil && cfg.Config.Capabilities != nil {
-		if wbMap, ok := cfg.Config.Capabilities["web_interface"].(map[string]interface{}); ok {
+	if cfg.Config != nil {
+		if wbMap, ok := cfg.Config.LookupCapabilityMap("web_interface"); ok {
 			if pubURL, ok := wbMap["public_url"].(string); ok && strings.TrimSpace(pubURL) != "" {
 				origins = append(origins, strings.TrimSpace(pubURL))
 			}

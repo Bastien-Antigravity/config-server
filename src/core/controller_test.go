@@ -19,6 +19,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -27,8 +28,11 @@ import (
 
 	distributed_config "github.com/Bastien-Antigravity/distributed-config"
 	dist_core "github.com/Bastien-Antigravity/distributed-config/src/core"
+	dist_schemas "github.com/Bastien-Antigravity/distributed-config/src/schemas"
 	utilconf "github.com/Bastien-Antigravity/microservice-toolbox/go/pkg/config"
 	unilog_interfaces "github.com/Bastien-Antigravity/universal-logger/src/interfaces"
+
+	"google.golang.org/protobuf/proto"
 )
 
 // -----------------------------------------------------------------------------
@@ -88,17 +92,15 @@ func (b *stubBroadcaster) IsShuttingDown() bool {
 
 func createTestController(t *testing.T) (*Controller, *store.Store, *store.PersistenceManager, *stubBroadcaster) {
 	t.Helper()
-	coreCfg := &dist_core.Config{
-		Common: dist_core.CommonConfig{
-			Name:     "common",
-			PublicIP: "127.0.0.1",
+	coreCfg := dist_core.NewConfigWithCapabilities(map[string]interface{}{
+		"config_server": map[string]interface{}{
+			"port": "3306",
+			"ip":   "127.0.0.1",
 		},
-		Capabilities: map[string]interface{}{
-			"config_server": map[string]interface{}{
-				"port": "3306",
-				"ip":   "127.0.0.1",
-			},
-		},
+	})
+	coreCfg.Common = dist_core.CommonConfig{
+		Name:     "common",
+		PublicIP: "127.0.0.1",
 	}
 	appCfg := &utilconf.AppConfig{
 		Config: &distributed_config.Config{Config: coreCfg},
@@ -230,7 +232,7 @@ func TestController_PersistConfigDurableSave(t *testing.T) {
 
 func TestController_ListConfigSkipsNonScalarCapabilityStructures(t *testing.T) {
 	ctrl, _, _, _ := createTestController(t)
-	ctrl.appConfig.Capabilities["nats"] = map[string]interface{}{
+	ctrl.appConfig.SetCapability("nats", map[string]interface{}{
 		"ip":              "127.0.0.1",
 		"port":            "4222",
 		"max_connections": 100,
@@ -238,15 +240,15 @@ func TestController_ListConfigSkipsNonScalarCapabilityStructures(t *testing.T) {
 		"jetstream": map[string]interface{}{
 			"enabled": true,
 		},
-	}
-	ctrl.appConfig.Capabilities["rag_engine"] = map[string]interface{}{
+	})
+	ctrl.appConfig.SetCapability("rag_engine", map[string]interface{}{
 		"ip":   "127.0.0.1",
 		"port": "8090",
 		"dashboard": map[string]interface{}{
 			"ip":   "127.0.0.1",
 			"port": "8082",
 		},
-	}
+	})
 
 	listed, err := ctrl.ListConfig(context.Background())
 	if err != nil {
@@ -278,7 +280,7 @@ func TestController_ReloadPreservesBaselineAndFiltersWildcardIP(t *testing.T) {
 
 	logger := &mockControllerLogger{}
 	distCfg := distributed_config.New("standalone")
-	if distCfg.Config == nil || len(distCfg.Config.Capabilities) == 0 {
+	if distCfg.Config == nil || !distCfg.Config.HasCapabilities() {
 		t.Fatalf("expected distributed_config.New(standalone) to load capabilities from %s", yamlPath)
 	}
 	appCfg := &utilconf.AppConfig{Config: distCfg}
@@ -305,5 +307,54 @@ func TestController_ReloadPreservesBaselineAndFiltersWildcardIP(t *testing.T) {
 	}
 	if st.GetVersion() != 12 {
 		t.Fatalf("expected restored version 12 after ReloadConfig, got %d", st.GetVersion())
+	}
+}
+
+// -----------------------------------------------------------------------------
+
+func TestProcessRequest_RejectsDuplicateEndpointPutSync(t *testing.T) {
+	st := store.NewStore()
+	st.Replace(store.ConfigMap{
+		"rag_engine": {"ip": "127.0.0.1", "port": "8090"},
+	})
+	baseVer := st.GetVersion()
+
+	reqBytes, err := proto.Marshal(&dist_schemas.ConfigMsg{
+		Command:   dist_schemas.ConfigMsg_PUT_SYNC,
+		RequestId: "dup-endpoint-req",
+		Payload:   []byte(`{"svc1":{"ip":"[::]","port":"8090"}}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var saved, broadcasted bool
+	resp, err := ProcessRequestWithMeta(
+		reqBytes,
+		st,
+		"epoch-test",
+		func(dist_schemas.ConfigMsg_Cmd, []byte, uint64) { broadcasted = true },
+		func() { saved = true },
+	)
+	if err != nil {
+		t.Fatalf("ProcessRequestWithMeta returned unexpected protocol error: %v", err)
+	}
+	if resp.Command != dist_schemas.ConfigMsg_ERROR {
+		t.Fatalf("expected ERROR response for colliding endpoint, got %v", resp.Command)
+	}
+	if !strings.Contains(string(resp.Payload), "duplicate endpoint detected") {
+		t.Fatalf("expected duplicate endpoint error message, got %q", string(resp.Payload))
+	}
+	if resp.RequestId != "dup-endpoint-req" {
+		t.Fatalf("expected echoed request_id, got %q", resp.RequestId)
+	}
+	if saved || broadcasted {
+		t.Fatalf("rejected PUT_SYNC must not trigger save (%v) or broadcast (%v)", saved, broadcasted)
+	}
+	if st.GetVersion() != baseVer {
+		t.Fatalf("store version mutated on rejected PUT_SYNC: %d -> %d", baseVer, st.GetVersion())
+	}
+	if _, exists := st.Get()["svc1"]; exists {
+		t.Fatalf("store must not persist colliding svc1 section")
 	}
 }

@@ -18,6 +18,8 @@ package server
 // =============================================================================
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -101,6 +103,8 @@ type Server struct {
 	registryDebounce      time.Duration
 	onUpdate              atomic.Pointer[func()]
 	serverSock            atomic.Pointer[factory.Socket]
+	serverEpoch           string
+	epochOnce             sync.Once
 }
 
 // Ensure *Server implements interfaces.PeerBroadcaster.
@@ -127,9 +131,34 @@ func NewServer(ac *utilconf.AppConfig, logger unilog_interfaces.Logger, st *stor
 		shutdown:         make(chan struct{}),
 		registryDebounce: 50 * time.Millisecond,
 	}
+	srv.ensureServerEpoch()
 	initialListeners := make(map[string]*clientMailbox)
 	srv.listeners.Store(&initialListeners)
 	return srv
+}
+
+// -----------------------------------------------------------------------------
+
+func generateServerEpoch() string {
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return fmt.Sprintf("epoch-%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(buf)
+}
+
+func (s *Server) ensureServerEpoch() string {
+	s.epochOnce.Do(func() {
+		if s.serverEpoch == "" {
+			s.serverEpoch = generateServerEpoch()
+		}
+	})
+	return s.serverEpoch
+}
+
+// GetServerEpoch returns the unique incarnation identifier for this Server instance.
+func (s *Server) GetServerEpoch() string {
+	return s.ensureServerEpoch()
 }
 
 // -----------------------------------------------------------------------------
@@ -491,10 +520,12 @@ func (s *Server) broadcastUpdateLocked(cmd schemas.ConfigMsg_Cmd, payload []byte
 		return
 	}
 
+	epoch := s.ensureServerEpoch()
 	msg := &schemas.ConfigMsg{
-		Command: cmd,
-		Payload: payload,
-		Version: version,
+		Command:     cmd,
+		Payload:     payload,
+		Version:     version,
+		ServerEpoch: epoch,
 	}
 	bytes, err := proto.Marshal(msg)
 	if err != nil {
@@ -507,9 +538,10 @@ func (s *Server) broadcastUpdateLocked(cmd schemas.ConfigMsg_Cmd, payload []byte
 		if fullRefreshBytes == nil {
 			fullPayload, _ := json.Marshal(s.Store.Get())
 			fullMsg := &schemas.ConfigMsg{
-				Command: schemas.ConfigMsg_FULL_REFRESH,
-				Payload: fullPayload,
-				Version: version,
+				Command:     schemas.ConfigMsg_FULL_REFRESH,
+				Payload:     fullPayload,
+				Version:     version,
+				ServerEpoch: epoch,
 			}
 			fullRefreshBytes, _ = proto.Marshal(fullMsg)
 		}
