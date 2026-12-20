@@ -3,9 +3,9 @@ module github.com/Bastien-Antigravity/config-server
 go 1.25.8
 
 require (
-	github.com/Bastien-Antigravity/distributed-config v0.0.2-0.20261216225410-2fa195481d68
-	github.com/Bastien-Antigravity/microservice-toolbox v0.0.2-0.20261216230156-ff7f1fbfc3fe
-	github.com/Bastien-Antigravity/safe-socket v0.0.2-0.20261216225131-e39acea0d9e7
+	github.com/Bastien-Antigravity/distributed-config v0.0.2-0.20261220205633-fe9d40f37a24
+	github.com/Bastien-Antigravity/microservice-toolbox v0.0.2-0.20261220211343-8a63a7947a1e
+	github.com/Bastien-Antigravity/safe-socket v0.0.2-0.20261220140017-d3c537d7b719
 	github.com/Bastien-Antigravity/universal-logger v0.0.2-0.20261216230229-eb7c8425d30d
 	google.golang.org/grpc v1.81.1
 	google.golang.org/protobuf v1.36.11
