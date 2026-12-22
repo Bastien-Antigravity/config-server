@@ -52,3 +52,9 @@ Status: Active / Ready
   - Separated lock-free zero-alloc `Store.Get()` (`BenchmarkStore_Get`) from brief-mutex zero-alloc `Store.GetWithVersion()` (`BenchmarkStore_GetWithVersion`) and path-copying COW `Store.UpdateSection()` (`BenchmarkStore_UpdateSection`).
   - Updated transport from `tcp-hello` to dual-mode `auto-hello` (`auto-hello:config-server`), fixed `GetGRPCListenAddr`, `Store` method names (`Replace`, `UpdateAtomicWithVersion`, etc.), `mu` / `listenersLock` field names, 64-slot mailbox sizing, `core.Controller` (`interfaces.ConfigController`) vs `server.Server` (`interfaces.PeerBroadcaster`), and `toolbox_spec.PublishWithLifecycle`.
   - Explicitly documented `request_id` echo, `server_epoch`, `broadcastMu` FIFO ordering (broadcast `needsRefresh` vs direct-response full-buffer `mailbox.Close()`), `validateUniqueStoreEndpoints` on `PUT_SYNC`, and in-memory `ACK` vs 1-second debounced async persistence (`SaveSync` on `PersistConfig`/shutdown).
+
+
+---
+
+## 2026-12-22 (UTC) — Shared gRPC TLS Credentials Adoption (Mission: `ECOSYSTEM-STABILIZATION-2026-12-22`)
+- **Summary**: Adopted `toolbox_network.NewAppConfigServerCredentialsOption` in `src/grpc_control/grpc_service.go`, removing duplicate local TLS keypair/policy setup (`go test -race ./src/grpc_control/...` green, `0` audit errors/advisories).
