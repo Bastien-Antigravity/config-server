@@ -6,7 +6,7 @@ require (
 	github.com/Bastien-Antigravity/distributed-config v0.0.2-0.20261229081609-6b8a44b53b76
 	github.com/Bastien-Antigravity/microservice-toolbox v0.0.2-0.20261230171355-72f0c80aac0f
 	github.com/Bastien-Antigravity/safe-socket v0.0.2-0.20261229081329-9128ccc48bf3
-	github.com/Bastien-Antigravity/universal-logger v0.0.2-0.20261229125856-6675d86c0089
+	github.com/Bastien-Antigravity/universal-logger v0.0.2-0.20261230180715-d3b350ab5d46
 	google.golang.org/grpc v1.81.1
 	google.golang.org/protobuf v1.36.11
 )
