@@ -158,6 +158,7 @@ func (s *Store) UpdateAtomicWithOCC(expectedVersion uint64, modificationFn func(
 // (checking expectedVersion when > 0) and returns the committed ConfigMap snapshot
 // and exact new version assigned to that commit.
 func (s *Store) UpdateAtomicWithVersion(expectedVersion uint64, modificationFn func(sandbox ConfigMap) (ConfigMap, error)) (ConfigMap, uint64, error) {
+	// safe:ignore — RCU writer lock serializing OCC check-copy-swap across lock-free atomic readers
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
